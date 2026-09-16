@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gleiche Material-3-Expressive-Bildsprache wie bei Dateimanager/Galerie: dunkler Grundton,
+     diagonaler Farbsprung, akzentfarbene Blase über den Rand hinaus – hier in Violett statt
+     Amber/Teal, damit sich die drei Geschwister-Apps im Launcher unterscheiden. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#241732" android:pathData="M0,0h108v108h-108z" />
+    <path android:fillColor="#3E2A5C" android:pathData="M108,0 L108,108 L0,0 Z" />
+    <path android:fillColor="#FF8A65" android:pathData="M-16,124 a30,30 0 1,0 60,0 a30,30 0 1,0 -60,0 z" />
+</vector>

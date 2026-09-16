@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Für gestaltete Symbole (Android 13+): reine Silhouette, Farbe kommt vom System-Theme. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M32,44 h44 a6,6 0 0,1 6,6 v28 a6,6 0 0,1 -6,6 h-44 a6,6 0 0,1 -6,-6 v-28 a6,6 0 0,1 6,-6 z" />
+</vector>
