@@ -23,27 +23,56 @@ data class CatalogEntry(
  * Architektur als Dokumentation fest, damit eine spätere Umsetzung nicht bei null anfängt:
  *
  * 1. Server liefert unter `<serverUrl>/catalog.json` eine signierte Manifest-Liste aller
- *    verfügbaren Apps (Felder wie in [CatalogEntry]). Signatur wird vor dem Parsen geprüft
- *    (z. B. Ed25519 über ein im Client fest hinterlegtes Public-Key), damit ein kompromittierter
- *    Server keine beliebigen APKs unterschieben kann.
- * 2. Der Katalog wird lokal zwischengespeichert (DataStore oder Room), damit die Liste auch ohne
+ *    verfügbaren Apps. Signatur wird vor dem Parsen geprüft (Ed25519 über einen im Client fest
+ *    hinterlegten Public Key), damit ein kompromittierter Server keine beliebigen APKs
+ *    unterschieben kann.
+ * 2. Schutz gegen alte Kataloge (Replay): Der signierte Katalog enthält einen monoton steigenden
+ *    Zeitstempel. Der zuletzt akzeptierte Wert wird persistiert (DataStore); ein Katalog mit
+ *    kleinerem Wert wird abgewiesen, auch wenn seine Signatur gültig ist – sonst könnte ein
+ *    Angreifer einen alten Katalog mit einer bekannt verwundbaren App-Version erneut ausliefern.
+ *    Zusätzlich ein im Client fest eingebauter Mindestwert, damit auch eine frische Installation
+ *    keinen uralten Katalog akzeptiert.
+ * 3. [CatalogEntry] wird dafür um zwei Felder erweitert: `signerSha256` (SHA-256 des
+ *    Signaturzertifikats der App, Hex) und `minVersionCode`. Der Datei-Hash allein reicht nicht:
+ *    Er beweist nur, dass die Datei zum Katalog passt, nicht, wer die App signiert hat.
+ * 4. Der Katalog wird lokal zwischengespeichert (DataStore oder Room), damit die Liste auch ohne
  *    Netz sichtbar bleibt; ein manueller "Aktualisieren"-Button und ein periodischer
  *    WorkManager-Job (ähnlich `UploadWorker` im Galerie-Projekt) halten ihn aktuell.
- * 3. Ein Download läuft über WorkManager in den App-eigenen Cache-Ordner, NICHT direkt in den
- *    öffentlichen Speicher – das APK ist bis zur erfolgreichen Prüfung nicht vertrauenswürdig.
- * 4. Nach dem Download wird der SHA-256-Hash der Datei gegen [CatalogEntry.sha256] geprüft,
- *    bevor überhaupt eine Installation angestoßen wird. Ein Hash-Mismatch verwirft die Datei
- *    sofort, ohne den Nutzer zu fragen.
- * 5. Die Installation selbst läuft über die `PackageInstaller`-Session-API (KEIN
- *    `Intent.ACTION_VIEW` auf eine `file://`-URI, das ist seit Android N wegen `FileProvider`-
- *    Restriktionen ohnehin nicht mehr erlaubt) – das zeigt dem Nutzer den normalen
- *    System-Installationsdialog, sofern der Store nicht als Device-Owner/Profile-Owner läuft.
- *    Warden ist bereits Device-Owner auf dem Testgerät; eine spätere Option wäre, App Store und
- *    Warden so zu verzahnen, dass Installationen aus dem eigenen Katalog per
- *    `DevicePolicyManager`/`PackageInstaller.SessionParams` still (ohne Nutzerbestätigung)
- *    laufen – das ist aber eine bewusste spätere Design-Entscheidung, kein Teil dieses Konzepts.
- * 6. Zertifikatsprüfung der HTTPS-Verbindung läuft über den normalen System-Vertrauensspeicher,
+ * 5. Installation über die `PackageInstaller`-Session-API (KEIN `Intent.ACTION_VIEW` auf eine
+ *    `file://`-URI). Der Download wird direkt in die Session gestreamt statt in eine Cache-Datei;
+ *    geprüft wird danach auf den Session-Bytes (`Session.openRead`), also genau auf dem, was
+ *    installiert wird – eine separat geprüfte Cache-Datei ließe ein Zeitfenster zum Austausch.
+ *    Vor `commit()` MUSS gelten, sonst `abandon()`:
+ *    - SHA-256 der Session-Bytes == [CatalogEntry.sha256].
+ *    - Genau EIN Signierer, und `signerSha256` steht in `signingCertificateHistory` (Historie
+ *      statt nur aktuellem Zertifikat, damit Schlüsselrotation funktioniert).
+ *      `getPackageArchiveInfo` mit `GET_SIGNING_CERTIFICATES or GET_SIGNATURES` aufrufen – nur
+ *      mit dem neuen Flag bricht die Prüfung auf der Erstauslieferung von Android 13.
+ *    - `versionCode >= minVersionCode` und bei Updates >= installierte Version (Downgrade-Schutz).
+ * 6. SessionParams: `setAppPackageName(packageName)` (die Session kann dann kein anderes Paket
+ *    installieren), `setSize`, ab Android 13 `setPackageSource(PACKAGE_SOURCE_STORE)`.
+ *    `REQUEST_INSTALL_PACKAGES` kommt erst mit dieser Umsetzung ins Manifest.
+ * 7. Optional später, nicht Teil der ersten Version: Updates ohne Nachfrage
+ *    (`setRequireUserAction(USER_ACTION_NOT_REQUIRED)`, Permission
+ *    `UPDATE_PACKAGES_WITHOUT_USER_ACTION`) und `setRequestUpdateOwnership(true)` ab Android 14
+ *    (Permission `ENFORCE_UPDATE_OWNERSHIP`). Stille Updates greifen nur, wenn die Ziel-App ein
+ *    von der Android-Version abhängiges Mindest-targetSdk erfüllt – dafür eine Tabelle pflegen,
+ *    sonst fällt es stillschweigend auf den normalen Dialog zurück. Eine Verzahnung mit Warden
+ *    (Device Owner) für stille Erstinstallationen bleibt eine eigene, spätere Design-Entscheidung.
+ * 8. Zertifikatsprüfung der HTTPS-Verbindung läuft über den normalen System-Vertrauensspeicher,
  *    kein eigener, alles akzeptierender TrustManager.
+ *
+ * Bewusst NICHT vorgesehen (Weniger-Funktionen-Prinzip; eigene Apps, ein Server, Universal-APKs):
+ * Split-APKs, fortsetzbare Downloads, Spiegelserver, mehrere Repositories.
+ *
+ * Vorbild: Accrescent (Apache 2.0, lokal unter `referenz/Accrescent`), ebenfalls ein Server mit
+ * fest eingebautem Ed25519-Schlüssel; Pfade relativ zu `app/src/main/java/app/accrescent/client/`:
+ * - Zeitstempel/Replay-Schutz: `data/RepoDataRepository.kt` (`fetchRepoData`)
+ * - Signaturprüfung des Katalogs: `util/RepoDataVerifier.kt`
+ * - Signierer und Mindestversion auf den Session-Bytes: `data/appmanager/AppManager.kt`
+ *   (`verifyPackageInfo`), SessionParams ebd. (`createSessionParams`)
+ * F-Droid (`referenz/F-Droid-Client`, GPLv3 – nur als Muster, keinen Code übernehmen):
+ * targetSdk-Tabelle für stille Updates in `app/src/main/kotlin/org/fdroid/install/SessionInstallManager.kt`.
  *
  * Aktuell gibt [getCatalog] immer eine leere Liste zurück – es findet keinerlei Netzwerkzugriff
  * statt, unabhängig davon, was in [AppStoreSettings.serverUrl] gespeichert ist.

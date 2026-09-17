@@ -8,6 +8,8 @@ import de.ble1st.appstore.data.CatalogEntry
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -24,10 +26,16 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
 
     init {
+        // Abruf hängt am tatsächlich geladenen Wert statt am leeren Initialzustand der UI – sonst
+        // zwei Abrufe beim Start und ein weiterer bei jeder Rückkehr auf den Bildschirm.
         viewModelScope.launch {
-            app.settingsStore.settings.collect { settings ->
-                _uiState.update { it.copy(serverUrl = settings.serverUrl) }
-            }
+            app.settingsStore.settings
+                .map { it.serverUrl }
+                .distinctUntilChanged()
+                .collect { url ->
+                    _uiState.update { it.copy(serverUrl = url) }
+                    refresh()
+                }
         }
     }
 
