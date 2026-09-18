@@ -15,6 +15,8 @@ data class CatalogEntry(
     val sha256: String,
     val downloadUrl: String,
     val changelog: String = "",
+    val signerSha256: String = "",
+    val minVersionCode: Long = 0,
 )
 
 /**
