@@ -1,19 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Für den späteren APK-Bezug vom Server (Konzept, siehe CatalogRepository.kt) – noch
-         ungenutzt, da diese Version keine Netzwerkanfragen stellt.
-         Geplant, aber bewusst noch NICHT deklariert, solange nichts installiert wird:
-         REQUEST_INSTALL_PACKAGES. -->
+    <!-- Netzwerk für den signierten Katalog (CatalogRepository.kt) und den APK-Download; nur HTTPS,
+         siehe network_security_config.xml. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Für die PackageInstaller-Sessions in AppInstaller.kt (installiert nur Einträge aus einem
+         Katalog, dessen Ed25519-Signatur geprüft wurde).
+         UPDATE_PACKAGES_WITHOUT_USER_ACTION: stille Updates eigener Apps ab Android 12;
+         ENFORCE_UPDATE_OWNERSHIP: setRequestUpdateOwnership() ab Android 14 (Konzeptpunkt 7). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-permission android:name="android.permission.ENFORCE_UPDATE_OWNERSHIP" />
 
+    <!-- Paket-Sichtbarkeit (Android 11+): Ohne diese Einträge liefert getPackageInfo() für nicht
+         selbst installierte Apps immer "nicht installiert" – Status-Anzeige, "Öffnen" und der
+         Downgrade-Schutz in ApkVerification wären blind. Der Store verteilt nur die eigenen
+         Suite-Apps (ein Server, siehe CatalogRepository), daher eine feste Liste statt
+         QUERY_ALL_PACKAGES. Neue Suite-Apps hier ergänzen. -->
+    <queries>
+        <package android:name="de.ble1st.betrachter" />
+        <package android:name="de.ble1st.dateimanager" />
+        <package android:name="de.ble1st.galerie" />
+        <package android:name="de.ble1st.kalender" />
+        <package android:name="de.ble1st.nachrichten" />
+        <package android:name="de.ble1st.silberling" />
+        <package android:name="de.ble1st.warden" />
+    </queries>
+
     <application
         android:name=".AppStoreApp"
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"

@@ -1,3 +1,4 @@
 <resources>
-    <color name="surface_light">#FFFAF7F2</color>
+    <!-- Fensterhintergrund bis Compose zeichnet; muss zu Theme.kt (background) passen. -->
+    <color name="window_background">#FFF3F0F7</color>
 </resources>

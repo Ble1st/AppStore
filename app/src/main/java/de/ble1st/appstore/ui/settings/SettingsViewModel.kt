@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.ble1st.appstore.AppStoreApp
+import de.ble1st.appstore.data.ApkVerification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,7 +14,11 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val serverUrl: String = "",
     val saved: Boolean = false,
-)
+) {
+    /** Leer ist erlaubt (kein Server); sonst nur https:// – siehe ApkVerification.requireHttpsUrl. */
+    val urlValid: Boolean
+        get() = serverUrl.isBlank() || runCatching { ApkVerification.requireHttpsUrl(serverUrl.trim()) }.isSuccess
+}
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as AppStoreApp
@@ -33,7 +38,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun save() {
-        val url = _uiState.value.serverUrl
+        val state = _uiState.value
+        if (!state.urlValid) return
+        val url = state.serverUrl.trim()
         viewModelScope.launch {
             app.settingsStore.setServerUrl(url)
             _uiState.update { it.copy(saved = true) }

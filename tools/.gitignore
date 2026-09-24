@@ -1,0 +1,3 @@
+# Private Schlüssel gehören nie ins Repository.
+*.pem
+*.key

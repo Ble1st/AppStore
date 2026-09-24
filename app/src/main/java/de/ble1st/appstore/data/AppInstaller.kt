@@ -3,29 +3,43 @@ package de.ble1st.appstore.data
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.security.MessageDigest
+import javax.net.ssl.HttpsURLConnection
 
+/**
+ * Installiert eine App aus dem Katalog über die PackageInstaller-Session-API. Alle Prüfungen
+ * laufen auf den Session-Bytes (also genau dem, was installiert wird) und sind fail-closed, siehe
+ * [ApkVerification]. Vor `commit()` gilt ausnahmslos: Hash, Signierer, Paketname und Version
+ * stimmen – sonst `abandon()`.
+ *
+ * Voraussetzung, die dieser Klasse (noch) fehlt: Der [CatalogEntry] muss aus einem signierten,
+ * gegen Replay geschützten Katalog stammen (Konzept in [CatalogRepository]). Solange dieser Abruf
+ * nicht existiert, liefert der Katalog keine Einträge und hier kommt nichts an.
+ */
 class AppInstaller(private val context: Context) {
 
-    suspend fun installApp(entry: CatalogEntry) = withContext(Dispatchers.IO) {
+    /**
+     * Lädt, prüft und übergibt die APK an das System. Liefert die Session-ID; das endgültige
+     * Ergebnis kommt asynchron über [InstallReceiver] → [InstallEvents.awaitResult].
+     */
+    suspend fun installApp(entry: CatalogEntry): Int = withContext(Dispatchers.IO) {
+        ApkVerification.requireInstallable(entry)
+
         val packageInstaller = context.packageManager.packageInstaller
         val sessionParams = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        
+
         sessionParams.setAppPackageName(entry.packageName)
         sessionParams.setSize(entry.sizeBytes)
-        
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             sessionParams.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
@@ -37,18 +51,18 @@ class AppInstaller(private val context: Context) {
         }
 
         val sessionId = packageInstaller.createSession(sessionParams)
+        Log.i(TAG, "Session $sessionId für ${entry.packageName} ${entry.versionName} angelegt")
         var session: PackageInstaller.Session? = null
         try {
             session = packageInstaller.openSession(sessionId)
 
-            // Download to session
             downloadToSession(session, entry)
 
-            // Verify
             verifySessionBytes(session, entry)
             verifyApkInfo(session, entry)
 
-            // Commit
+            // Explizites Ziel: FLAG_MUTABLE ist nötig, weil das System Status-Extras einträgt;
+            // die Komponente kann dabei nicht umgebogen werden.
             val intent = Intent(context, InstallReceiver::class.java)
             val pendingIntent = PendingIntent.getBroadcast(
                 context,
@@ -57,8 +71,10 @@ class AppInstaller(private val context: Context) {
                 PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
             session.commit(pendingIntent.intentSender)
-
+            Log.i(TAG, "Session $sessionId geprüft und übergeben")
+            sessionId
         } catch (e: Exception) {
+            Log.e(TAG, "Session $sessionId für ${entry.packageName} verworfen", e)
             session?.abandon()
             throw e
         } finally {
@@ -67,20 +83,37 @@ class AppInstaller(private val context: Context) {
     }
 
     private fun downloadToSession(session: PackageInstaller.Session, entry: CatalogEntry) {
-        val url = URL(entry.downloadUrl)
-        val connection = url.openConnection() as HttpURLConnection
-        connection.requestMethod = "GET"
-        connection.connect()
+        val url = ApkVerification.requireHttpsUrl(entry.downloadUrl).toURL()
+        val connection = url.openConnection() as? HttpsURLConnection
+            ?: throw SecurityException("Keine HTTPS-Verbindung für ${entry.downloadUrl}")
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            // Weiterleitungen folgt HttpURLConnection nie von https auf http; zur Sicherheit wird
+            // die tatsächlich erreichte Adresse nach dem Verbindungsaufbau erneut geprüft.
+            connection.instanceFollowRedirects = true
+            connection.connect()
 
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-            throw IOException("Failed to download apk, HTTP ${connection.responseCode}")
-        }
-
-        connection.inputStream.use { inputStream ->
-            session.openWrite("base.apk", 0, entry.sizeBytes).use { outputStream ->
-                inputStream.copyTo(outputStream)
-                session.fsync(outputStream)
+            if (connection.responseCode != HttpsURLConnection.HTTP_OK) {
+                throw IOException("APK-Download fehlgeschlagen, HTTP ${connection.responseCode}")
             }
+            if (!connection.url.protocol.equals("https", ignoreCase = true)) {
+                throw SecurityException("Download wurde auf eine unverschlüsselte Adresse umgeleitet")
+            }
+            val announced = connection.contentLengthLong
+            if (announced >= 0 && announced != entry.sizeBytes) {
+                throw ApkSizeMismatchException("Server kündigt $announced Bytes an, Katalog ${entry.sizeBytes}")
+            }
+
+            connection.inputStream.use { inputStream ->
+                session.openWrite("base.apk", 0, entry.sizeBytes).use { outputStream ->
+                    ApkVerification.copyExactly(inputStream, outputStream, entry.sizeBytes)
+                    session.fsync(outputStream)
+                }
+            }
+        } finally {
+            connection.disconnect()
         }
     }
 
@@ -93,10 +126,7 @@ class AppInstaller(private val context: Context) {
                 md.update(buffer, 0, bytesRead)
             }
         }
-        val calculatedSha256 = md.digest().joinToString("") { "%02x".format(it) }
-        if (!calculatedSha256.equals(entry.sha256, ignoreCase = true)) {
-            throw SecurityException("Hash mismatch! Expected ${entry.sha256}, got $calculatedSha256")
-        }
+        ApkVerification.requireSha256Match(ApkVerification.toHex(md.digest()), entry.sha256)
     }
 
     private fun verifyApkInfo(session: PackageInstaller.Session, entry: CatalogEntry) {
@@ -111,41 +141,41 @@ class AppInstaller(private val context: Context) {
             @Suppress("DEPRECATION")
             val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
             val packageInfo = context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, flags)
-                ?: throw SecurityException("Failed to parse APK")
+                ?: throw SecurityException("APK konnte nicht gelesen werden")
 
-            if (packageInfo.packageName != entry.packageName) {
-                throw SecurityException("Package name mismatch")
-            }
-            if (packageInfo.longVersionCode < entry.minVersionCode) {
-                throw SecurityException("Version code ${packageInfo.longVersionCode} < minVersionCode ${entry.minVersionCode}")
-            }
-
-            // Check if installed version is higher
-            try {
-                val installedInfo = context.packageManager.getPackageInfo(entry.packageName, 0)
-                if (packageInfo.longVersionCode < installedInfo.longVersionCode) {
-                    throw SecurityException("Downgrade not allowed")
-                }
+            // Nur Pakete aus <queries> im Manifest (bzw. selbst installierte) sind sichtbar; für
+            // alle anderen verhindert das System Downgrades ohnehin selbst.
+            val installedVersion = try {
+                PackageInfoCompat.getLongVersionCode(context.packageManager.getPackageInfo(entry.packageName, 0))
             } catch (e: PackageManager.NameNotFoundException) {
-                // Not installed, that's fine
+                null
             }
+            ApkVerification.requirePackageAndVersion(packageInfo.packageName, PackageInfoCompat.getLongVersionCode(packageInfo), entry, installedVersion)
 
-            val signingInfo = packageInfo.signingInfo ?: throw SecurityException("No signing info")
-            if (signingInfo.hasMultipleSigners()) {
-                throw SecurityException("Multiple signers not allowed")
+            // SigningInfo (inkl. Rotationshistorie) gibt es erst ab Android 9; minSdk ist 26. Auf
+            // Android 8.x bleibt nur das alte signatures-Feld – ohne Historie, dafür mit derselben
+            // fail-closed-Prüfung. Früher lief der API-28-Zugriff hier ungeschützt (Absturz auf 8.x).
+            val (multipleSigners, certificates) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = packageInfo.signingInfo ?: throw SecurityException("APK ohne Signaturinformationen")
+                val multiple = signingInfo.hasMultipleSigners()
+                multiple to if (multiple) emptyList() else signingInfo.signingCertificateHistory.toList()
+            } else {
+                @Suppress("DEPRECATION")
+                val signatures = packageInfo.signatures ?: throw SecurityException("APK ohne Signaturinformationen")
+                (signatures.size > 1) to signatures.toList()
             }
-
-            val signers = signingInfo.signingCertificateHistory.map { cert ->
-                MessageDigest.getInstance("SHA-256").digest(cert.toByteArray())
-                    .joinToString("") { "%02x".format(it) }
+            val history = if (multipleSigners) emptyList() else certificates.map { cert ->
+                ApkVerification.toHex(MessageDigest.getInstance("SHA-256").digest(cert.toByteArray()))
             }
-
-            if (entry.signerSha256.isNotEmpty() && !signers.any { it.equals(entry.signerSha256, ignoreCase = true) }) {
-                throw SecurityException("Required signer not found in history")
-            }
-
+            ApkVerification.requireSigner(multipleSigners, history, entry.signerSha256)
         } finally {
             tempFile.delete()
         }
+    }
+
+    private companion object {
+        const val TAG = "AppInstaller"
+        const val CONNECT_TIMEOUT_MS = 15_000
+        const val READ_TIMEOUT_MS = 30_000
     }
 }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Härtung: weder Cloud-Backup noch Geräte-zu-Geräte-Transfer sichern App-Daten. allowBackup="false"
+     allein verhindert ab Android 12 auf manchen Geräten den Geräte-Transfer NICHT. -->
+<data-extraction-rules>
+    <cloud-backup disableIfNoEncryptionCapability="false">
+        <exclude domain="root" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+    </device-transfer>
+</data-extraction-rules>

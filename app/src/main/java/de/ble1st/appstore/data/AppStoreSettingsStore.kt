@@ -14,8 +14,8 @@ data class AppStoreSettings(
 )
 
 /**
- * Persistiert nur die Server-Adresse für den späteren Katalog-Abruf (siehe [CatalogRepository]).
- * Es findet noch keine Netzwerkanfrage statt – die URL wird aktuell ausschließlich gespeichert.
+ * Persistiert die Server-Adresse für den Katalog-Abruf (siehe [CatalogRepository]). Zeitstempel und
+ * Zwischenspeicher des Katalogs liegen getrennt davon im Repository.
  */
 class AppStoreSettingsStore(private val context: Context) {
     private object Keys {

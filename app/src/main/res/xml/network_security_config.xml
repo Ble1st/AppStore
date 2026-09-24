@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Katalog und APKs ausschließlich über HTTPS; Zertifikate nur aus dem System-Vertrauensspeicher
+     (keine Nutzer-CAs). Zusätzlich lehnt ApkVerification.requireHttpsUrl jede andere Adresse ab. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

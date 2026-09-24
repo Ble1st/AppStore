@@ -1,11 +1,25 @@
 package de.ble1st.appstore.ui.catalog
 
 import android.app.Application
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.Log
+import androidx.core.content.pm.PackageInfoCompat
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.ble1st.appstore.AppStoreApp
+import de.ble1st.appstore.R
 import de.ble1st.appstore.data.CatalogEntry
+import de.ble1st.appstore.data.CatalogException
+import de.ble1st.appstore.data.CatalogFormatException
+import de.ble1st.appstore.data.CatalogKeyMissingException
+import de.ble1st.appstore.data.CatalogReplayException
+import de.ble1st.appstore.data.CatalogSignatureException
+import de.ble1st.appstore.data.CatalogSnapshot
+import de.ble1st.appstore.data.CatalogTransportException
+import de.ble1st.appstore.data.InstallEvents
+import de.ble1st.appstore.data.InstallResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -13,20 +27,43 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 sealed class AppStatus {
     object NotInstalled : AppStatus()
     object Installed : AppStatus()
     object UpdateAvailable : AppStatus()
-    data class Installing(val progress: Float) : AppStatus()
+    object Queued : AppStatus()
+    object Installing : AppStatus()
 }
+
+/** Einmalige Meldung für die Snackbar; [id] unterscheidet zwei gleichlautende Meldungen. */
+data class UserMessage(@StringRes val textRes: Int, val arg: String? = null, val id: Long = System.nanoTime())
+
+/** Warum die Liste leer ist – die leere Ansicht erklärt es, statt nur „nichts da“ zu zeigen. */
+enum class CatalogNotice { NONE, NO_SERVER, NO_KEY, NOT_LOADED }
 
 data class CatalogUiState(
     val serverUrl: String = "",
     val loading: Boolean = false,
     val entries: List<CatalogEntry> = emptyList(),
+    /** Signierter Zeitstempel (Unix-Sekunden) des angezeigten Katalogs, 0 = keiner. */
+    val catalogTimestamp: Long = 0,
+    /** true, solange nur der Zwischenspeicher angezeigt wird (letzter Abruf fehlgeschlagen/ausstehend). */
+    val fromCache: Boolean = false,
+    val notice: CatalogNotice = CatalogNotice.NONE,
     val appStatuses: Map<String, AppStatus> = emptyMap(),
-    val error: String? = null,
+    /** Installierte Version je Paket (versionName), sofern für diese App sichtbar. */
+    val installedVersions: Map<String, String> = emptyMap(),
+    /**
+     * Pakete, die in dieser Sitzung von diesem Store installiert wurden und dabei Hash- und
+     * Signierer-Prüfung bestanden haben. Nur für diese wird die „Geprüft“-Kennzeichnung gezeigt –
+     * früher stand „Cryptographically Verified“ fest an jedem Eintrag, noch bevor irgendetwas
+     * geprüft war.
+     */
+    val verifiedPackages: Set<String> = emptySet(),
+    val message: UserMessage? = null,
 )
 
 class CatalogViewModel(application: Application) : AndroidViewModel(application) {
@@ -34,13 +71,22 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(CatalogUiState())
     val uiState: StateFlow<CatalogUiState> = _uiState.asStateFlow()
 
+    /** Installationen laufen strikt nacheinander – parallele Sessions bringen nur Dialog-Chaos. */
+    private val installMutex = Mutex()
+
     init {
         viewModelScope.launch {
             app.settingsStore.settings
                 .map { it.serverUrl }
                 .distinctUntilChanged()
                 .collect { url ->
-                    _uiState.update { it.copy(serverUrl = url) }
+                    // Erst den geprüften Zwischenspeicher zeigen (offline nutzbar), dann neu laden.
+                    val cached = app.catalogRepository.loadCached(url)
+                    _uiState.update {
+                        if (cached != null) it.copy(serverUrl = url).withSnapshot(cached)
+                        else it.copy(serverUrl = url, entries = emptyList(), catalogTimestamp = 0, fromCache = false)
+                    }
+                    if (cached != null) updateAppStatuses()
                     refresh()
                 }
         }
@@ -48,83 +94,149 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
 
     fun refresh() {
         val url = _uiState.value.serverUrl
-        _uiState.update { it.copy(loading = true, error = null) }
-        viewModelScope.launch {
-            val result = app.catalogRepository.getCatalog(url)
-            result.onSuccess { entries -> 
-                _uiState.update { it.copy(loading = false, entries = entries) }
-                updateAppStatuses(entries)
+        if (url.isBlank()) {
+            _uiState.update {
+                it.copy(loading = false, entries = emptyList(), catalogTimestamp = 0, fromCache = false, notice = CatalogNotice.NO_SERVER)
             }
-            result.onFailure { e -> _uiState.update { it.copy(loading = false, error = e.message) } }
+            return
+        }
+        if (!app.catalogRepository.hasPublicKey) {
+            Log.w(TAG, "Kein Katalog-Schlüssel eingebaut – Katalog bleibt leer")
+            _uiState.update { it.copy(loading = false, entries = emptyList(), notice = CatalogNotice.NO_KEY) }
+            return
+        }
+        // Mit Zwischenspeicher bleibt die Liste stehen; der Spinner ersetzt sie nur, wenn nichts da ist.
+        _uiState.update { it.copy(loading = it.entries.isEmpty()) }
+        viewModelScope.launch {
+            val result = app.catalogRepository.refresh(url)
+            result.onSuccess { snapshot ->
+                _uiState.update { it.copy(loading = false).withSnapshot(snapshot) }
+                updateAppStatuses()
+            }
+            result.onFailure { e ->
+                Log.e(TAG, "Katalog konnte nicht geladen werden", e)
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        notice = if (it.entries.isEmpty()) CatalogNotice.NOT_LOADED else CatalogNotice.NONE,
+                        message = messageFor(e),
+                    )
+                }
+            }
         }
     }
 
-    private fun updateAppStatuses(entries: List<CatalogEntry>) {
+    private fun CatalogUiState.withSnapshot(snapshot: CatalogSnapshot) = copy(
+        entries = snapshot.entries,
+        catalogTimestamp = snapshot.timestamp,
+        fromCache = snapshot.fromCache,
+        notice = CatalogNotice.NONE,
+    )
+
+    /** Ablehnungsgründe sichtbar unterscheiden – „Signatur ungültig“ ist etwas anderes als „offline“. */
+    private fun messageFor(e: Throwable): UserMessage = when (e) {
+        is CatalogKeyMissingException -> UserMessage(R.string.error_catalog_no_key)
+        is CatalogSignatureException -> UserMessage(R.string.error_catalog_signature)
+        is CatalogReplayException -> UserMessage(R.string.error_catalog_replay)
+        is CatalogFormatException -> UserMessage(R.string.error_catalog_format, e.message.orEmpty())
+        is CatalogTransportException -> UserMessage(R.string.error_catalog, e.message.orEmpty())
+        is CatalogException -> UserMessage(R.string.error_catalog, e.message.orEmpty())
+        else -> UserMessage(R.string.error_catalog, e.message.orEmpty())
+    }
+
+    /** Wird auch beim Zurückkehren in die App aufgerufen, damit extern (de)installierte Apps stimmen. */
+    fun updateAppStatuses() {
         val pm = getApplication<Application>().packageManager
         val statuses = mutableMapOf<String, AppStatus>()
-        
-        for (entry in entries) {
-            // Keep installing state if it's currently installing
-            val currentStatus = _uiState.value.appStatuses[entry.packageName]
-            if (currentStatus is AppStatus.Installing) {
+        val versions = mutableMapOf<String, String>()
+        val current = _uiState.value
+
+        for (entry in current.entries) {
+            val currentStatus = current.appStatuses[entry.packageName]
+            if (currentStatus is AppStatus.Installing || currentStatus is AppStatus.Queued) {
                 statuses[entry.packageName] = currentStatus
                 continue
             }
-            
             try {
                 val packageInfo = pm.getPackageInfo(entry.packageName, 0)
-                if (packageInfo.longVersionCode < entry.versionCode) {
-                    statuses[entry.packageName] = AppStatus.UpdateAvailable
+                val versionCode = PackageInfoCompat.getLongVersionCode(packageInfo)
+                versions[entry.packageName] = packageInfo.versionName ?: versionCode.toString()
+                statuses[entry.packageName] = if (versionCode < entry.versionCode) {
+                    AppStatus.UpdateAvailable
                 } else {
-                    statuses[entry.packageName] = AppStatus.Installed
+                    AppStatus.Installed
                 }
             } catch (e: PackageManager.NameNotFoundException) {
                 statuses[entry.packageName] = AppStatus.NotInstalled
             }
         }
-        
-        _uiState.update { it.copy(appStatuses = statuses) }
+
+        _uiState.update { it.copy(appStatuses = statuses, installedVersions = versions) }
     }
 
     fun installOrUpdateApp(entry: CatalogEntry) {
-        _uiState.update { 
-            val newStatuses = it.appStatuses.toMutableMap()
-            newStatuses[entry.packageName] = AppStatus.Installing(0f)
-            it.copy(appStatuses = newStatuses)
-        }
-        
-        viewModelScope.launch {
-            try {
-                // We'd actually get progress here if we could. Let's just simulate indeterminate for now.
-                // In AppInstaller we use standard stream, we could update it, but let's stick to basics.
-                app.appInstaller.installApp(entry)
-                // When done, broadcast receiver triggers, but for now we'll just refresh
-            } catch (e: Exception) {
-                // handle error
-            } finally {
-                // Check actual status after install
-                val entries = _uiState.value.entries
-                updateAppStatuses(entries)
-            }
-        }
+        setStatus(entry.packageName, AppStatus.Queued)
+        viewModelScope.launch { installQueued(entry) }
     }
-    
+
+    /** Alle verfügbaren Updates – nacheinander, jedes erst nach dem Ergebnis des vorherigen. */
     fun updateAll() {
-        val updatableEntries = _uiState.value.entries.filter { 
-            _uiState.value.appStatuses[it.packageName] is AppStatus.UpdateAvailable 
+        val updatable = _uiState.value.entries.filter {
+            _uiState.value.appStatuses[it.packageName] is AppStatus.UpdateAvailable
         }
-        
-        for (entry in updatableEntries) {
-            installOrUpdateApp(entry)
+        updatable.forEach { setStatus(it.packageName, AppStatus.Queued) }
+        viewModelScope.launch {
+            for (entry in updatable) installQueued(entry)
         }
     }
 
-    fun openApp(packageName: String) {
-        val pm = getApplication<Application>().packageManager
-        val intent = pm.getLaunchIntentForPackage(packageName)
-        if (intent != null) {
-            intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            getApplication<Application>().startActivity(intent)
+    private suspend fun installQueued(entry: CatalogEntry) = installMutex.withLock {
+        setStatus(entry.packageName, AppStatus.Installing)
+        val message = try {
+            val sessionId = app.appInstaller.installApp(entry)
+            when (val result = InstallEvents.awaitResult(sessionId)) {
+                is InstallResult.Success -> {
+                    _uiState.update { it.copy(verifiedPackages = it.verifiedPackages + entry.packageName) }
+                    UserMessage(R.string.install_success, entry.displayName)
+                }
+                is InstallResult.Failure -> {
+                    Log.w(TAG, "Installation von ${entry.packageName} fehlgeschlagen: ${result.status} ${result.message}")
+                    UserMessage(R.string.install_failed, entry.displayName)
+                }
+            }
+        } catch (e: SecurityException) {
+            Log.e(TAG, "Prüfung für ${entry.packageName} fehlgeschlagen", e)
+            UserMessage(R.string.install_verification_failed, entry.displayName)
+        } catch (e: Exception) {
+            Log.e(TAG, "Installation von ${entry.packageName} abgebrochen", e)
+            UserMessage(R.string.install_failed, entry.displayName)
         }
+        _uiState.update {
+            it.copy(appStatuses = it.appStatuses - entry.packageName, message = message)
+        }
+        updateAppStatuses()
+    }
+
+    fun messageShown(id: Long) {
+        _uiState.update { if (it.message?.id == id) it.copy(message = null) else it }
+    }
+
+    fun openApp(packageName: String) {
+        val context = getApplication<Application>()
+        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+        if (intent == null) {
+            _uiState.update { it.copy(message = UserMessage(R.string.open_failed)) }
+            return
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+    }
+
+    private fun setStatus(packageName: String, status: AppStatus) {
+        _uiState.update { it.copy(appStatuses = it.appStatuses + (packageName to status)) }
+    }
+
+    private companion object {
+        const val TAG = "CatalogViewModel"
     }
 }

@@ -1,9 +1,22 @@
 package de.ble1st.appstore.data
 
+import android.content.Context
+import android.util.Log
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import de.ble1st.appstore.BuildConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.File
+
 /**
- * Ein einzelner Eintrag im App-Katalog, wie ihn der Server später liefern soll.
- * Felder bereits jetzt festgelegt, damit UI (Katalog-Bildschirm) und Speicherformat sich nicht
- * mehr ändern müssen, sobald der eigentliche Abruf implementiert wird.
+ * Ein einzelner Eintrag im App-Katalog, wie ihn der Server liefert (Format siehe
+ * [CatalogVerification]).
  */
 data class CatalogEntry(
     val id: String,
@@ -19,70 +32,147 @@ data class CatalogEntry(
     val minVersionCode: Long = 0,
 )
 
+/** Ergebnis für die UI: Einträge plus Zeitstempel des signierten Katalogs und Herkunft. */
+data class CatalogSnapshot(
+    val entries: List<CatalogEntry>,
+    val timestamp: Long,
+    val fromCache: Boolean,
+)
+
+private val Context.catalogDataStore by preferencesDataStore(name = "appstore_catalog")
+
 /**
- * KONZEPT – noch nicht implementiert (auf ausdrücklichen Wunsch: erst das Grundgerüst, der
- * eigentliche Bezugsmechanismus folgt später). Diese Klasse hält absichtlich nur die geplante
- * Architektur als Dokumentation fest, damit eine spätere Umsetzung nicht bei null anfängt:
+ * Bezug des signierten App-Katalogs. Umgesetzt nach dem ursprünglichen Konzept (Vorbild Accrescent,
+ * lokal unter `referenz/Accrescent`: `data/RepoDataRepository.kt` `fetchRepoData`,
+ * `util/RepoDataVerifier.kt`):
  *
- * 1. Server liefert unter `<serverUrl>/catalog.json` eine signierte Manifest-Liste aller
- *    verfügbaren Apps. Signatur wird vor dem Parsen geprüft (Ed25519 über einen im Client fest
- *    hinterlegten Public Key), damit ein kompromittierter Server keine beliebigen APKs
- *    unterschieben kann.
- * 2. Schutz gegen alte Kataloge (Replay): Der signierte Katalog enthält einen monoton steigenden
- *    Zeitstempel. Der zuletzt akzeptierte Wert wird persistiert (DataStore); ein Katalog mit
- *    kleinerem Wert wird abgewiesen, auch wenn seine Signatur gültig ist – sonst könnte ein
- *    Angreifer einen alten Katalog mit einer bekannt verwundbaren App-Version erneut ausliefern.
- *    Zusätzlich ein im Client fest eingebauter Mindestwert, damit auch eine frische Installation
- *    keinen uralten Katalog akzeptiert.
- * 3. [CatalogEntry] wird dafür um zwei Felder erweitert: `signerSha256` (SHA-256 des
- *    Signaturzertifikats der App, Hex) und `minVersionCode`. Der Datei-Hash allein reicht nicht:
- *    Er beweist nur, dass die Datei zum Katalog passt, nicht, wer die App signiert hat.
- * 4. Der Katalog wird lokal zwischengespeichert (DataStore oder Room), damit die Liste auch ohne
- *    Netz sichtbar bleibt; ein manueller "Aktualisieren"-Button und ein periodischer
- *    WorkManager-Job (ähnlich `UploadWorker` im Galerie-Projekt) halten ihn aktuell.
- * 5. Installation über die `PackageInstaller`-Session-API (KEIN `Intent.ACTION_VIEW` auf eine
- *    `file://`-URI). Der Download wird direkt in die Session gestreamt statt in eine Cache-Datei;
- *    geprüft wird danach auf den Session-Bytes (`Session.openRead`), also genau auf dem, was
- *    installiert wird – eine separat geprüfte Cache-Datei ließe ein Zeitfenster zum Austausch.
- *    Vor `commit()` MUSS gelten, sonst `abandon()`:
- *    - SHA-256 der Session-Bytes == [CatalogEntry.sha256].
- *    - Genau EIN Signierer, und `signerSha256` steht in `signingCertificateHistory` (Historie
- *      statt nur aktuellem Zertifikat, damit Schlüsselrotation funktioniert).
- *      `getPackageArchiveInfo` mit `GET_SIGNING_CERTIFICATES or GET_SIGNATURES` aufrufen – nur
- *      mit dem neuen Flag bricht die Prüfung auf der Erstauslieferung von Android 13.
- *    - `versionCode >= minVersionCode` und bei Updates >= installierte Version (Downgrade-Schutz).
- * 6. SessionParams: `setAppPackageName(packageName)` (die Session kann dann kein anderes Paket
- *    installieren), `setSize`, ab Android 13 `setPackageSource(PACKAGE_SOURCE_STORE)`.
- *    `REQUEST_INSTALL_PACKAGES` kommt erst mit dieser Umsetzung ins Manifest.
- * 7. Optional später, nicht Teil der ersten Version: Updates ohne Nachfrage
- *    (`setRequireUserAction(USER_ACTION_NOT_REQUIRED)`, Permission
- *    `UPDATE_PACKAGES_WITHOUT_USER_ACTION`) und `setRequestUpdateOwnership(true)` ab Android 14
- *    (Permission `ENFORCE_UPDATE_OWNERSHIP`). Stille Updates greifen nur, wenn die Ziel-App ein
- *    von der Android-Version abhängiges Mindest-targetSdk erfüllt – dafür eine Tabelle pflegen,
- *    sonst fällt es stillschweigend auf den normalen Dialog zurück. Eine Verzahnung mit Warden
- *    (Device Owner) für stille Erstinstallationen bleibt eine eigene, spätere Design-Entscheidung.
- * 8. Zertifikatsprüfung der HTTPS-Verbindung läuft über den normalen System-Vertrauensspeicher,
- *    kein eigener, alles akzeptierender TrustManager.
+ * 1. `<serverUrl>/catalog.json` und `<serverUrl>/catalog.json.sig` per HTTPS laden
+ *    ([HttpsFetcher]: nur https, auch bei Weiterleitungen, Timeouts, Größenlimit).
+ * 2. Ed25519-Signatur über die exakten Bytes prüfen, **bevor** geparst wird. Der öffentliche
+ *    Schlüssel ist fest in den Build eingebaut ([BuildConfig.CATALOG_PUBKEY], siehe
+ *    `tools/README.md`); fehlt er, bleibt der Katalog leer (fail-closed) – ein kompromittierter
+ *    Server kann so keine APKs unterschieben.
+ * 3. Replay-Schutz: Der signierte Zeitstempel muss ≥ max(zuletzt akzeptierter Wert aus DataStore,
+ *    [BuildConfig.CATALOG_MIN_TIMESTAMP]) sein – ein alter, gültig signierter Katalog mit bekannt
+ *    verwundbarer App-Version wird abgewiesen, auch bei einer frischen Installation.
+ * 4. Der zuletzt angenommene Katalog wird roh (Bytes + Signatur) in `filesDir/catalog/`
+ *    zwischengespeichert und beim Laden erneut vollständig geprüft – die Liste bleibt offline
+ *    sichtbar, und eine manipulierte Cache-Datei wird verworfen statt angezeigt.
  *
- * Bewusst NICHT vorgesehen (Weniger-Funktionen-Prinzip; eigene Apps, ein Server, Universal-APKs):
- * Split-APKs, fortsetzbare Downloads, Spiegelserver, mehrere Repositories.
+ * Bewusst KEIN periodischer WorkManager-Abruf: Diese Version installiert nichts im Hintergrund,
+ * der Katalog wird beim Öffnen der App und über „Aktualisieren“ geladen. Ein Hintergrundjob brächte
+ * eine weitere Abhängigkeit und Netzverkehr ohne sichtbaren Nutzen; sinnvoll erst zusammen mit
+ * stillen Updates (siehe Punkt 7 unten).
  *
- * Vorbild: Accrescent (Apache 2.0, lokal unter `referenz/Accrescent`), ebenfalls ein Server mit
- * fest eingebautem Ed25519-Schlüssel; Pfade relativ zu `app/src/main/java/app/accrescent/client/`:
- * - Zeitstempel/Replay-Schutz: `data/RepoDataRepository.kt` (`fetchRepoData`)
- * - Signaturprüfung des Katalogs: `util/RepoDataVerifier.kt`
- * - Signierer und Mindestversion auf den Session-Bytes: `data/appmanager/AppManager.kt`
- *   (`verifyPackageInfo`), SessionParams ebd. (`createSessionParams`)
- * F-Droid (`referenz/F-Droid-Client`, GPLv3 – nur als Muster, keinen Code übernehmen):
- * targetSdk-Tabelle für stille Updates in `app/src/main/kotlin/org/fdroid/install/SessionInstallManager.kt`.
- *
- * Aktuell gibt [getCatalog] immer eine leere Liste zurück – es findet keinerlei Netzwerkzugriff
- * statt, unabhängig davon, was in [AppStoreSettings.serverUrl] gespeichert ist.
+ * Offen / später (Punkt 7 des Konzepts): stille Updates und Update-Ownership sind im
+ * [AppInstaller] vorbereitet; eine Verzahnung mit Warden (Device Owner) für stille
+ * Erstinstallationen bleibt eine eigene Entscheidung. Bewusst NICHT vorgesehen: Split-APKs,
+ * fortsetzbare Downloads, Spiegelserver, mehrere Repositories.
  */
-class CatalogRepository {
-    suspend fun getCatalog(serverUrl: String): Result<List<CatalogEntry>> {
-        if (serverUrl.isBlank()) return Result.success(emptyList())
-        // Konzept, siehe Klassen-KDoc – hier folgt später der eigentliche Netzwerkabruf.
-        return Result.success(emptyList())
+class CatalogRepository(
+    private val context: Context,
+    private val publicKey: ByteArray? = CatalogVerification.decodePublicKey(BuildConfig.CATALOG_PUBKEY),
+    private val minTimestamp: Long = BuildConfig.CATALOG_MIN_TIMESTAMP,
+) {
+    private object Keys {
+        val LAST_TIMESTAMP = longPreferencesKey("last_accepted_timestamp")
+        val CACHE_SERVER = stringPreferencesKey("cache_server_url")
+    }
+
+    /** Abruf und Cache-Zugriff nie gleichzeitig – sonst könnte ein alter Stand den neuen überschreiben. */
+    private val mutex = Mutex()
+    private val cacheDir get() = File(context.filesDir, "catalog")
+    private val cacheCatalog get() = File(cacheDir, "catalog.json")
+    private val cacheSignature get() = File(cacheDir, "catalog.json.sig")
+
+    val hasPublicKey: Boolean get() = publicKey != null
+
+    /**
+     * Zuletzt angenommener Katalog für [serverUrl] aus dem Zwischenspeicher, erneut geprüft.
+     * `null`, wenn keiner vorliegt, er zu einem anderen Server gehört oder die Prüfung scheitert.
+     */
+    suspend fun loadCached(serverUrl: String): CatalogSnapshot? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val key = publicKey ?: return@withLock null
+            val prefs = context.catalogDataStore.data.first()
+            if (serverUrl.isBlank() || prefs[Keys.CACHE_SERVER] != normalize(serverUrl)) return@withLock null
+            if (!cacheCatalog.isFile || !cacheSignature.isFile) return@withLock null
+            try {
+                val catalog = CatalogVerification.verifyAndParse(
+                    publicKey = key,
+                    catalogBytes = cacheCatalog.readBytes(),
+                    sigFile = cacheSignature.readBytes(),
+                    lastAccepted = prefs[Keys.LAST_TIMESTAMP],
+                    minTimestamp = minTimestamp,
+                )
+                Log.i(TAG, "Zwischengespeicherter Katalog geladen: ${catalog.entries.size} Einträge, Stand ${catalog.timestamp}")
+                CatalogSnapshot(catalog.entries, catalog.timestamp, fromCache = true)
+            } catch (e: Exception) {
+                Log.w(TAG, "Zwischengespeicherter Katalog verworfen", e)
+                clearCacheFiles()
+                null
+            }
+        }
+    }
+
+    /**
+     * Lädt, prüft und übernimmt den Katalog von [serverUrl]. Leere Adresse ⇒ leerer Katalog.
+     * Fehler kommen als [CatalogException]-Unterklasse im [Result] zurück.
+     */
+    suspend fun refresh(serverUrl: String): Result<CatalogSnapshot> = withContext(Dispatchers.IO) {
+        if (serverUrl.isBlank()) return@withContext Result.success(CatalogSnapshot(emptyList(), 0, fromCache = false))
+        val key = publicKey ?: return@withContext Result.failure(CatalogKeyMissingException())
+        mutex.withLock {
+            try {
+                val base = normalize(serverUrl)
+                Log.i(TAG, "Katalog-Abruf von $base")
+                val catalogBytes = HttpsFetcher.fetch("$base/catalog.json", CatalogVerification.MAX_CATALOG_BYTES)
+                val sigBytes = HttpsFetcher.fetch("$base/catalog.json.sig", CatalogVerification.MAX_SIGNATURE_BYTES)
+                val prefs = context.catalogDataStore.data.first()
+                val lastAccepted = prefs[Keys.LAST_TIMESTAMP]
+                val catalog = CatalogVerification.verifyAndParse(key, catalogBytes, sigBytes, lastAccepted, minTimestamp)
+
+                // Erst Cache-Dateien, dann Zeitstempel: bricht der Prozess dazwischen ab, ist der
+                // Zeitstempel höchstens zu alt (harmlos), nie neuer als der gespeicherte Katalog.
+                writeAtomically(cacheCatalog, catalogBytes)
+                writeAtomically(cacheSignature, sigBytes)
+                context.catalogDataStore.edit {
+                    it[Keys.LAST_TIMESTAMP] = maxOf(catalog.timestamp, lastAccepted ?: 0L)
+                    it[Keys.CACHE_SERVER] = base
+                }
+                Log.i(TAG, "Katalog angenommen: ${catalog.entries.size} Einträge, Stand ${catalog.timestamp} (vorher $lastAccepted)")
+                Result.success(CatalogSnapshot(catalog.entries, catalog.timestamp, fromCache = false))
+            } catch (e: CatalogException) {
+                Log.w(TAG, "Katalog abgelehnt/nicht geladen: ${e.javaClass.simpleName}: ${e.message}")
+                Result.failure(e)
+            } catch (e: Exception) {
+                Log.e(TAG, "Katalog-Abruf unerwartet fehlgeschlagen", e)
+                Result.failure(CatalogTransportException(e.message ?: e.javaClass.simpleName, e))
+            }
+        }
+    }
+
+    private fun normalize(serverUrl: String): String = serverUrl.trim().trimEnd('/')
+
+    private fun writeAtomically(target: File, bytes: ByteArray) {
+        cacheDir.mkdirs()
+        val temp = File(cacheDir, "${target.name}.tmp")
+        temp.outputStream().use { out ->
+            out.write(bytes)
+            out.fd.sync()
+        }
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            throw CatalogTransportException("Zwischenspeicher ${target.name} nicht schreibbar")
+        }
+    }
+
+    private fun clearCacheFiles() {
+        cacheCatalog.delete()
+        cacheSignature.delete()
+    }
+
+    private companion object {
+        const val TAG = "CatalogRepository"
     }
 }
