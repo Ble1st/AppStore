@@ -32,6 +32,9 @@ jobs:
             "${{ secrets.RELEASE_KEY_ALIAS }}" \
             "${{ secrets.RELEASE_KEY_PASSWORD }}" \
             > app/keystore.properties
+          if [ -n "${{ secrets.APPSTORE_CATALOG_PUBKEY }}" ]; then
+            printf 'APPSTORE_CATALOG_PUBKEY=%s\n' "${{ secrets.APPSTORE_CATALOG_PUBKEY }}" >> app/keystore.properties
+          fi
           chmod 600 app/keystore.properties
 
       - name: Release bauen
