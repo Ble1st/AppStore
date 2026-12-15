@@ -34,10 +34,9 @@ jobs:
           printf 'APPSTORE_KEYSTORE_PATH=%s\nAPPSTORE_KEYSTORE_PASSWORD=%s\nAPPSTORE_KEY_ALIAS=%s\nAPPSTORE_KEY_PASSWORD=%s\n' \
             "$HOME/.release-keys/release.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" \
             > app/keystore.properties
-          if [ -n "$CATALOG_PUBKEY" ]; then
-            printf 'APPSTORE_CATALOG_PUBKEY=%s\n' "$CATALOG_PUBKEY" >> app/keystore.properties
+          if [ -n "${{ secrets.APPSTORE_CATALOG_PUBKEY }}" ]; then
+            printf 'APPSTORE_CATALOG_PUBKEY=%s\n' "${{ secrets.APPSTORE_CATALOG_PUBKEY }}" >> app/keystore.properties
           fi
-
           chmod 600 app/keystore.properties
 
       - name: Release bauen
