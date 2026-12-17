@@ -20,6 +20,7 @@ import de.ble1st.appstore.data.CatalogSnapshot
 import de.ble1st.appstore.data.CatalogTransportException
 import de.ble1st.appstore.data.InstallEvents
 import de.ble1st.appstore.data.InstallResult
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -207,8 +208,14 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
         } catch (e: SecurityException) {
             Log.e(TAG, "Prüfung für ${entry.packageName} fehlgeschlagen", e)
             UserMessage(R.string.install_verification_failed, entry.displayName)
-        } catch (e: Exception) {
+        } catch (e: IOException) {
             Log.e(TAG, "Installation von ${entry.packageName} abgebrochen", e)
+            UserMessage(R.string.install_failed, entry.displayName)
+        } catch (e: IllegalStateException) {
+            Log.e(TAG, "Installationssitzung für ${entry.packageName} nicht nutzbar", e)
+            UserMessage(R.string.install_failed, entry.displayName)
+        } catch (e: IllegalArgumentException) {
+            Log.e(TAG, "Installationsauftrag für ${entry.packageName} abgelehnt", e)
             UserMessage(R.string.install_failed, entry.displayName)
         }
         _uiState.update {

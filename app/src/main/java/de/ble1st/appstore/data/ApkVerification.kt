@@ -4,6 +4,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.URI
+import java.net.URISyntaxException
 
 /** Download überschreitet die im Katalog angekündigte Größe (oder liefert weniger). */
 class ApkSizeMismatchException(message: String) : IOException(message)
@@ -50,7 +51,7 @@ object ApkVerification {
     fun requireHttpsUrl(url: String): URI {
         val uri = try {
             URI(url)
-        } catch (e: Exception) {
+        } catch (e: URISyntaxException) {
             throw SecurityException("Ungültige Download-Adresse: $url")
         }
         if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) {

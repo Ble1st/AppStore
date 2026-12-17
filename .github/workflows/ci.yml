@@ -32,7 +32,7 @@ jobs:
           IST=$(sha256sum -- "$JAR" | cut -d' ' -f1)
           [ "$IST" = "$ERWARTET" ] || { echo "Wrapper weicht ab ($IST != $ERWARTET)" >&2; exit 1; }
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       - name: Gradle-Pflichtlauf
         run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug

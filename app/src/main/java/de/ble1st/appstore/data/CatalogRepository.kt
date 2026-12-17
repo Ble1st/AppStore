@@ -107,8 +107,12 @@ class CatalogRepository(
                 )
                 Log.i(TAG, "Zwischengespeicherter Katalog geladen: ${catalog.entries.size} Einträge, Stand ${catalog.timestamp}")
                 CatalogSnapshot(catalog.entries, catalog.timestamp, fromCache = true)
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 Log.w(TAG, "Zwischengespeicherter Katalog verworfen", e)
+                clearCacheFiles()
+                null
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Zwischengespeicherter Katalog ist unlesbar", e)
                 clearCacheFiles()
                 null
             }
