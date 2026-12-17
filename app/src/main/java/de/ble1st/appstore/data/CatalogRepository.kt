@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 /**
  * Ein einzelner Eintrag im App-Katalog, wie ihn der Server liefert (Format siehe
@@ -107,8 +108,12 @@ class CatalogRepository(
                 )
                 Log.i(TAG, "Zwischengespeicherter Katalog geladen: ${catalog.entries.size} Einträge, Stand ${catalog.timestamp}")
                 CatalogSnapshot(catalog.entries, catalog.timestamp, fromCache = true)
-            } catch (e: Exception) {
+            } catch (e: IOException) {
                 Log.w(TAG, "Zwischengespeicherter Katalog verworfen", e)
+                clearCacheFiles()
+                null
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Zwischengespeicherter Katalog ist unlesbar", e)
                 clearCacheFiles()
                 null
             }

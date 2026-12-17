@@ -31,6 +31,9 @@ class AppInstaller(private val context: Context) {
      * Lädt, prüft und übergibt die APK an das System. Liefert die Session-ID; das endgültige
      * Ergebnis kommt asynchron über [InstallReceiver] → [InstallEvents.awaitResult].
      */
+    // Der Catch unten verwirft nur die Session und wirft unveraendert weiter – dafuer muss jede
+    // Ausnahme (auch die des Paketinstallers) durchgehen, daher bewusst die breite Fassung.
+    @Suppress("TooGenericExceptionCaught")
     suspend fun installApp(entry: CatalogEntry): Int = withContext(Dispatchers.IO) {
         ApkVerification.requireInstallable(entry)
 

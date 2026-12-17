@@ -111,6 +111,10 @@ def validate(data):
 def cmd_keygen(args):
     if os.path.exists(args.out_private):
         die(f"{args.out_private} existiert bereits – nicht überschrieben")
+    # Ed25519 ist der Katalog-Signaturalgorithmus der App (android-kotlin-seitig ebenfalls Ed25519).
+    # Gegen klassische Angreifer ausreichend; ein Umstieg auf PQC braucht erst Unterstuetzung im
+    # Android-Keystore/Conscrypt. Bewusst belassen.
+    # nosemgrep: codacy.python.security.quantum-vulnerable-crypto
     key = Ed25519PrivateKey.generate()
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     fd = os.open(args.out_private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -139,6 +143,8 @@ def cmd_sign(args):
             f.write(raw)
     if len(raw) > MAX_CATALOG_BYTES:
         die("Katalog größer als 2 MiB")
+    # Siehe cmd_keygen: Ed25519 ist hier die etablierte, plattformseitig unterstuetzte Wahl.
+    # nosemgrep: codacy.python.security.quantum-vulnerable-crypto
     signature = load_private(args.private).sign(raw)
     with open(args.catalog + ".sig", "w") as f:
         f.write(base64.b64encode(signature).decode() + "\n")
@@ -177,12 +183,16 @@ def cmd_entry(args):
     }
     aapt = shutil.which("aapt2") or shutil.which("aapt")
     if aapt:
+        # aapt stammt aus shutil.which (absoluter Pfad), Liste statt Shell-String, kein shell=True.
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         out = subprocess.run([aapt, "dump", "badging", args.apk], capture_output=True, text=True).stdout
         m = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", out)
         if m:
             entry["packageName"], entry["versionCode"], entry["versionName"] = m.group(1), int(m.group(2)), m.group(3)
     apksigner = shutil.which("apksigner")
     if apksigner:
+        # Wie oben: absoluter Pfad, Argumentliste, kein shell=True.
+        # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
         out = subprocess.run([apksigner, "verify", "--print-certs", args.apk], capture_output=True, text=True).stdout
         m = re.search(r"certificate SHA-256 digest: ([0-9a-f]{64})", out)
         if m:
