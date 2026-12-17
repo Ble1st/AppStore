@@ -1,5 +1,6 @@
 package de.ble1st.appstore.ui.settings
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -29,7 +30,7 @@ import de.ble1st.appstore.R
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
+fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit, onOpenLizenzen: () -> Unit) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
 
@@ -72,6 +73,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
             TextButton(onClick = viewModel::save, enabled = state.urlValid) {
                 Text(stringResource(if (state.saved) R.string.settings_saved else R.string.action_save))
             }
+            Text(
+                stringResource(R.string.lizenzen_title),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.fillMaxWidth().padding(top = 16.dp).clickable(onClick = onOpenLizenzen).padding(vertical = 8.dp),
+            )
         }
     }
 }
