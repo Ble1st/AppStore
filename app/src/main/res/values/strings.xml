@@ -44,6 +44,9 @@
     <string name="settings_server_label">Server-Adresse</string>
     <string name="settings_server_placeholder">https://beispiel.de/appstore</string>
     <string name="settings_server_https_only">Nur https:// wird akzeptiert</string>
+    <string name="lizenzen_title">Lizenzen</string>
+    <string name="lizenzen_eigene">Lizenz</string>
+    <string name="lizenzen_drittanbieter">Drittanbieter-Hinweise</string>
     <string name="action_save">Speichern</string>
     <string name="settings_saved">Gespeichert</string>
 </resources>

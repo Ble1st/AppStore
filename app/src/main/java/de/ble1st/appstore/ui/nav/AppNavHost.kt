@@ -7,12 +7,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import de.ble1st.appstore.ui.catalog.CatalogScreen
 import de.ble1st.appstore.ui.catalog.CatalogViewModel
+import de.ble1st.appstore.ui.settings.LizenzScreen
 import de.ble1st.appstore.ui.settings.SettingsScreen
 import de.ble1st.appstore.ui.settings.SettingsViewModel
 
 private object Routes {
     const val CATALOG = "catalog"
     const val SETTINGS = "settings"
+    const val LIZENZEN = "lizenzen"
 }
 
 @Composable
@@ -26,7 +28,14 @@ fun AppNavHost() {
         }
         composable(Routes.SETTINGS) {
             val viewModel: SettingsViewModel = viewModel()
-            SettingsScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
+            SettingsScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenLizenzen = { navController.navigate(Routes.LIZENZEN) },
+            )
+        }
+        composable(Routes.LIZENZEN) {
+            LizenzScreen(onBack = { navController.popBackStack() })
         }
     }
 }
