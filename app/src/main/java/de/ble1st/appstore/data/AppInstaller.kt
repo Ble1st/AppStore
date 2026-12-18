@@ -21,9 +21,10 @@ import javax.net.ssl.HttpsURLConnection
  * [ApkVerification]. Vor `commit()` gilt ausnahmslos: Hash, Signierer, Paketname und Version
  * stimmen – sonst `abandon()`.
  *
- * Voraussetzung, die dieser Klasse (noch) fehlt: Der [CatalogEntry] muss aus einem signierten,
- * gegen Replay geschützten Katalog stammen (Konzept in [CatalogRepository]). Solange dieser Abruf
- * nicht existiert, liefert der Katalog keine Einträge und hier kommt nichts an.
+ * Zusätzlich gilt die Signatur-Policy der Installationsziele: Suite-Apps müssen mit dem Zertifikat
+ * dieses Stores signiert sein, Vigil mit seinem festgenagelten Release-Zertifikat
+ * ([InstallTargetPolicy]). Der Katalog selbst stammt aus einem signierten, gegen Replay geschützten
+ * Abruf ([CatalogRepository]).
  */
 class AppInstaller(private val context: Context) {
 
@@ -36,6 +37,7 @@ class AppInstaller(private val context: Context) {
     @Suppress("TooGenericExceptionCaught")
     suspend fun installApp(entry: CatalogEntry): Int = withContext(Dispatchers.IO) {
         ApkVerification.requireInstallable(entry)
+        InstallTargetPolicy.requireAllowed(entry, AppSigner.selfSha256(context))
 
         val packageInstaller = context.packageManager.packageInstaller
         val sessionParams = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)

@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val serverUrl: String = "",
     val saved: Boolean = false,
+    val autoUpdate: Boolean = true,
 ) {
     /** Leer ist erlaubt (kein Server); sonst nur https:// – siehe ApkVerification.requireHttpsUrl. */
     val urlValid: Boolean
@@ -28,13 +29,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     init {
         viewModelScope.launch {
             app.settingsStore.settings.collect { settings ->
-                _uiState.update { it.copy(serverUrl = settings.serverUrl) }
+                _uiState.update { it.copy(serverUrl = settings.serverUrl, autoUpdate = settings.autoUpdate) }
             }
         }
     }
 
     fun updateServerUrl(url: String) {
         _uiState.update { it.copy(serverUrl = url, saved = false) }
+    }
+
+    fun setAutoUpdate(enabled: Boolean) {
+        _uiState.update { it.copy(autoUpdate = enabled) }
+        viewModelScope.launch { app.settingsStore.setAutoUpdate(enabled) }
     }
 
     fun save() {

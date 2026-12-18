@@ -11,6 +11,11 @@ Befehle:
   entry   APK --id ID --url URL         Katalogeintrag (JSON) für eine APK ausgeben: SHA-256,
           [--name NAME]                 Größe und – falls apksigner verfügbar – Paketname, Version
                                         und Signierer-Fingerabdruck.
+  sync    --catalog PFAD --apk-url URL  Katalog aus den Installationszielen bauen (tools/
+          [--targets DATEI]             installziele.json): je Ziel die neueste APK aus Release
+          [--private PEM]               oder Workflow-Artefakt des Repos holen, Signierer gegen die
+          [--appstore-signer HEX]       Policy prüfen, APKs in PFAD/apk/ legen und den Katalog
+          [--workdir DIR] [--only IDS]  schreiben (mit --private gleich signieren).
 
 Den privaten Schlüssel NIE ins Projektverzeichnis oder ein Repository legen.
 Benötigt: pip install cryptography
@@ -24,6 +29,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from cryptography.exceptions import InvalidSignature
@@ -37,6 +43,10 @@ PACKAGE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
 ID = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 REQUIRED = ["id", "displayName", "packageName", "versionName", "versionCode", "sizeBytes",
             "sha256", "signerSha256", "downloadUrl"]
+REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+TARGETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "installziele.json")
+DEFAULT_WORKFLOW = "release.yml"
+DEFAULT_ARTIFACT = "apk-release"
 
 
 def die(msg):
@@ -143,11 +153,7 @@ def cmd_sign(args):
             f.write(raw)
     if len(raw) > MAX_CATALOG_BYTES:
         die("Katalog größer als 2 MiB")
-    # Siehe cmd_keygen: Ed25519 ist hier die etablierte, plattformseitig unterstuetzte Wahl.
-    # nosemgrep: codacy.python.security.quantum-vulnerable-crypto
-    signature = load_private(args.private).sign(raw)
-    with open(args.catalog + ".sig", "w") as f:
-        f.write(base64.b64encode(signature).decode() + "\n")
+    write_signature(args.catalog, args.private)
     print(f"Signiert: {args.catalog}.sig (timestamp {data['timestamp']}, {len(data['apps'])} Apps)")
 
 
@@ -203,6 +209,238 @@ def cmd_entry(args):
     print(json.dumps(entry, ensure_ascii=False, indent=2))
 
 
+
+def write_signature(catalog_path, private_path):
+    """Schreibt catalog_path + ".sig" (Base64-Ed25519) über die exakten Bytes der Datei."""
+    with open(catalog_path, "rb") as f:
+        raw = f.read()
+    if len(raw) > MAX_CATALOG_BYTES:
+        die("Katalog größer als 2 MiB")
+    # Siehe cmd_keygen: Ed25519 ist hier die etablierte, plattformseitig unterstuetzte Wahl.
+    # nosemgrep: codacy.python.security.quantum-vulnerable-crypto
+    signature = load_private(private_path).sign(raw)
+    with open(catalog_path + ".sig", "w") as f:
+        f.write(base64.b64encode(signature).decode() + "\n")
+
+
+def normalize_hex(value):
+    """64 Hex-Zeichen mit oder ohne Doppelpunkte, jede Schreibweise – sonst None."""
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().replace(":", "").lower()
+    return cleaned if HEX64.match(cleaned) else None
+
+
+def load_targets(path=None):
+    """Liest und prüft tools/installziele.json (dieselben Ziele wie InstallTargets.kt)."""
+    path = path or TARGETS_FILE
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except OSError as e:
+        die(f"Zieldatei nicht lesbar: {e}")
+    except json.JSONDecodeError as e:
+        die(f"Zieldatei ist kein JSON: {e}")
+    if not isinstance(data, dict) or data.get("formatVersion") != 1:
+        die("Zieldatei: formatVersion muss 1 sein")
+    targets = data.get("targets")
+    if not isinstance(targets, list) or not targets:
+        die('Zieldatei: "targets" fehlt oder ist leer')
+    ids, packages = set(), set()
+    for i, target in enumerate(targets):
+        where = f"Ziel {i}"
+        if not isinstance(target, dict):
+            die(f"{where} ist kein Objekt")
+        for key in ["id", "displayName", "packageName", "repository", "signer", "source"]:
+            if not isinstance(target.get(key), str) or not target[key].strip():
+                die(f'{where}: Pflichtfeld "{key}" fehlt')
+        if not ID.match(target["id"]):
+            die(f'{where}: ungültige id "{target["id"]}"')
+        if not PACKAGE.match(target["packageName"]):
+            die(f'{where}: ungültiger packageName "{target["packageName"]}"')
+        if not REPOSITORY.match(target["repository"]):
+            die(f'{where}: repository muss "owner/name" sein')
+        if target["signer"] != "appstore" and not normalize_hex(target["signer"]):
+            die(f'{where}: signer ist weder "appstore" noch ein SHA-256-Fingerabdruck')
+        if target["source"] not in ("release", "artifact"):
+            die(f'{where}: source muss "release" oder "artifact" sein')
+        if target["id"] in ids or target["packageName"] in packages:
+            die(f"{where}: doppelte id oder packageName")
+        ids.add(target["id"])
+        packages.add(target["packageName"])
+    return targets
+
+
+def expected_signer(target, appstore_signer):
+    """Erwarteter Signierer eines Ziels: Store-Zertifikat oder der im Ziel hinterlegte Pin."""
+    if target["signer"] == "appstore":
+        expected = normalize_hex(appstore_signer)
+        if not expected:
+            die(f'{target["repository"]}: --appstore-signer (oder APPSTORE_SIGNER_SHA256) fehlt – '
+                "ohne den Store-Fingerabdruck lässt sich die Suite-Signatur nicht prüfen")
+        return expected
+    return normalize_hex(target["signer"])
+
+
+def gh(*args):
+    """Ruft die GitHub CLI auf (angemeldet); Fehler enden mit ihrer Meldung."""
+    exe = shutil.which("gh")
+    if not exe:
+        die("gh fehlt im PATH (GitHub CLI, angemeldet via `gh auth login`)")
+    # Absoluter Pfad aus shutil.which, Argumentliste, kein shell=True.
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+    result = subprocess.run([exe, *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        die(f"gh {' '.join(args)} fehlgeschlagen: {result.stderr.strip() or result.stdout.strip()}")
+    return result.stdout
+
+
+def apk_metadata(apk_path):
+    """Pflichtangaben einer APK: Paketname, Version und Signierer-Fingerabdruck."""
+    aapt = shutil.which("aapt2") or shutil.which("aapt")
+    apksigner = shutil.which("apksigner")
+    if not aapt or not apksigner:
+        die("aapt2 und apksigner müssen im PATH liegen (Android SDK build-tools)")
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+    badging = subprocess.run([aapt, "dump", "badging", apk_path], capture_output=True, text=True).stdout
+    match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", badging)
+    if not match:
+        die(f"{apk_path}: Paketdaten nicht lesbar")
+    # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
+    certs = subprocess.run([apksigner, "verify", "--print-certs", apk_path], capture_output=True, text=True).stdout
+    signer = re.search(r"certificate SHA-256 digest: ([0-9a-fA-F]{64})", certs)
+    if not signer:
+        die(f"{apk_path}: Signaturzertifikat nicht lesbar (unsigniert?)")
+    return {
+        "packageName": match.group(1),
+        "versionCode": int(match.group(2)),
+        "versionName": match.group(3),
+        "signerSha256": normalize_hex(signer.group(1)),
+    }
+
+
+def pick_apk(directory):
+    """Genau eine APK im Verzeichnis – bei mehreren wäre die Auswahl geraten."""
+    found = sorted(
+        os.path.join(root, name)
+        for root, _, files in os.walk(directory)
+        for name in files
+        if name.lower().endswith(".apk")
+    )
+    if not found:
+        return None
+    if len(found) > 1:
+        die(f"mehrere APKs in {directory}: {', '.join(os.path.basename(f) for f in found)}")
+    return found[0]
+
+
+def fetch_release_apk(target, dest):
+    """Neueste veröffentlichte Release-APK samt Release-Text (Entwürfe sind nicht abrufbar)."""
+    repo = target["repository"]
+    releases = json.loads(gh("release", "list", "--repo", repo, "--limit", "20",
+                             "--json", "tagName,isDraft") or "[]")
+    published = [release for release in releases if not release.get("isDraft")]
+    if not published:
+        return None, ""
+    tag = published[0]["tagName"]
+    os.makedirs(dest, exist_ok=True)
+    gh("release", "download", tag, "--repo", repo, "--pattern", "*.apk", "--dir", dest, "--clobber")
+    try:
+        notes = json.loads(gh("release", "view", tag, "--repo", repo, "--json", "body")).get("body") or ""
+    except SystemExit:
+        notes = ""
+    return pick_apk(dest), notes
+
+
+def fetch_artifact_apk(target, dest):
+    """APK aus dem jüngsten erfolgreichen Lauf des Release-Workflows."""
+    repo = target["repository"]
+    runs = json.loads(gh("run", "list", "--repo", repo,
+                         "--workflow", target.get("workflow") or DEFAULT_WORKFLOW,
+                         "--limit", "10", "--json", "databaseId,conclusion") or "[]")
+    successful = [run for run in runs if run.get("conclusion") == "success"]
+    if not successful:
+        return None, ""
+    os.makedirs(dest, exist_ok=True)
+    gh("run", "download", str(successful[0]["databaseId"]), "--repo", repo,
+       "--name", target.get("artifact") or DEFAULT_ARTIFACT, "--dir", dest)
+    return pick_apk(dest), ""
+
+
+def build_entry(target, apk_path, apk_url, appstore_signer, metadata=None, changelog=""):
+    """Katalogeintrag eines Ziels – mit Signatur-Policy: fremder Schlüssel ⇒ Abbruch."""
+    info = metadata or apk_metadata(apk_path)
+    if info["packageName"] != target["packageName"]:
+        die(f'{target["repository"]}: APK ist {info["packageName"]}, erwartet {target["packageName"]}')
+    if info["versionCode"] <= 0:
+        die(f'{target["repository"]}: versionCode fehlt in der APK')
+    expected = expected_signer(target, appstore_signer)
+    if info["signerSha256"] != expected:
+        die(f'{target["repository"]}: Signierer {info["signerSha256"]} weicht von {expected} ab – '
+            "die App würde als fremde Signatur abgelehnt (Suite = App-Store-Schlüssel, Vigil = Release-Pin)")
+    with open(apk_path, "rb") as f:
+        content = f.read()
+    file_name = f'{target["id"]}-{info["versionCode"]}.apk'
+    entry = {
+        "id": target["id"],
+        "displayName": target["displayName"],
+        "packageName": target["packageName"],
+        "versionName": info["versionName"],
+        "versionCode": info["versionCode"],
+        "minVersionCode": int(target.get("minVersionCode", 0)),
+        "sizeBytes": len(content),
+        "sha256": hashlib.sha256(content).hexdigest(),
+        "signerSha256": info["signerSha256"],
+        "downloadUrl": f"{apk_url.rstrip('/')}/{file_name}",
+        "changelog": (changelog or "")[:20000],
+    }
+    return entry, file_name
+
+
+def cmd_sync(args):
+    targets = load_targets(args.targets)
+    appstore_signer = args.appstore_signer or os.environ.get("APPSTORE_SIGNER_SHA256", "")
+    if args.only:
+        wanted = {part.strip() for part in args.only.split(",") if part.strip()}
+        unknown = wanted - {target["id"] for target in targets}
+        if unknown:
+            die(f"unbekannte Ziele: {', '.join(sorted(unknown))}")
+        targets = [target for target in targets if target["id"] in wanted]
+    if not args.apk_url.lower().startswith("https://"):
+        die("--apk-url muss https:// verwenden (die App lädt nur von dort)")
+
+    catalog_path = os.path.abspath(args.catalog)
+    out_dir = os.path.dirname(catalog_path)
+    apk_dir = os.path.join(out_dir, "apk")
+    os.makedirs(apk_dir, exist_ok=True)
+    work_dir = args.workdir or tempfile.mkdtemp(prefix="katalog-")
+
+    entries = []
+    for target in targets:
+        dest = os.path.join(work_dir, target["id"])
+        if target["source"] == "release":
+            apk, notes = fetch_release_apk(target, dest)
+        else:
+            apk, notes = fetch_artifact_apk(target, dest)
+        if not apk:
+            die(f'{target["repository"]}: keine veröffentlichte Release-APK und kein erfolgreiches '
+                f'"{target.get("workflow") or DEFAULT_WORKFLOW}"-Artefakt gefunden')
+        entry, file_name = build_entry(target, apk, args.apk_url, appstore_signer, changelog=notes)
+        shutil.copyfile(apk, os.path.join(apk_dir, file_name))
+        entries.append(entry)
+        print(f'{target["id"]}: {entry["versionName"]} (versionCode {entry["versionCode"]}) '
+              f'-> {entry["downloadUrl"]}', file=sys.stderr)
+
+    catalog = {"formatVersion": FORMAT_VERSION, "timestamp": int(time.time()), "apps": entries}
+    validate(catalog)
+    with open(catalog_path, "wb") as f:
+        f.write((json.dumps(catalog, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    print(f"Katalog geschrieben: {catalog_path} ({len(entries)} Apps, APKs in {apk_dir})")
+    if args.private:
+        write_signature(catalog_path, args.private)
+        print(f"Signiert: {catalog_path}.sig")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -213,6 +451,10 @@ def main():
     p = sub.add_parser("verify"); p.add_argument("--pubkey", required=True); p.add_argument("catalog"); p.set_defaults(fn=cmd_verify)
     p = sub.add_parser("entry"); p.add_argument("apk"); p.add_argument("--id", required=True)
     p.add_argument("--url", required=True); p.add_argument("--name"); p.set_defaults(fn=cmd_entry)
+    p = sub.add_parser("sync"); p.add_argument("--catalog", required=True)
+    p.add_argument("--apk-url", required=True); p.add_argument("--private")
+    p.add_argument("--appstore-signer"); p.add_argument("--targets", default=TARGETS_FILE)
+    p.add_argument("--workdir"); p.add_argument("--only"); p.set_defaults(fn=cmd_sync)
     args = parser.parse_args()
     args.fn(args)
 

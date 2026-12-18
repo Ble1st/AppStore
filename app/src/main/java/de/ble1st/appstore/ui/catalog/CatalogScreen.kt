@@ -3,6 +3,7 @@ package de.ble1st.appstore.ui.catalog
 import android.content.ActivityNotFoundException
 import android.text.format.Formatter
 import android.util.Log
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.ble1st.appstore.R
 import de.ble1st.appstore.data.CatalogEntry
 import de.ble1st.appstore.data.InstallEvents
+import de.ble1st.appstore.data.SignerRejection
 import de.ble1st.appstore.ui.theme.AppStoreTheme
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -115,7 +117,8 @@ fun CatalogScreen(viewModel: CatalogViewModel, onOpenSettings: () -> Unit) {
                             status = status,
                             onClick = { selectedPackage = entry.packageName },
                             onInstallOrUpdate = { viewModel.installOrUpdateApp(entry) },
-                            onOpen = { viewModel.openApp(entry.packageName) }
+                            onOpen = { viewModel.openApp(entry.packageName) },
+                            rejection = state.signerRejections[entry.packageName],
                         )
                     }
                 }
@@ -133,7 +136,8 @@ fun CatalogScreen(viewModel: CatalogViewModel, onOpenSettings: () -> Unit) {
                 installedVersion = state.installedVersions[selectedEntry.packageName],
                 verified = selectedEntry.packageName in state.verifiedPackages,
                 onInstallOrUpdate = { viewModel.installOrUpdateApp(selectedEntry) },
-                onOpen = { viewModel.openApp(selectedEntry.packageName) }
+                onOpen = { viewModel.openApp(selectedEntry.packageName) },
+                rejection = state.signerRejections[selectedEntry.packageName],
             )
         }
     }
@@ -145,7 +149,8 @@ fun AppCard(
     status: AppStatus,
     onClick: () -> Unit,
     onInstallOrUpdate: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    rejection: SignerRejection? = null,
 ) {
     Card(
         modifier = Modifier
@@ -169,7 +174,8 @@ fun AppCard(
             AppStatusButton(
                 status = status,
                 onInstallOrUpdate = onInstallOrUpdate,
-                onOpen = onOpen
+                onOpen = onOpen,
+                rejection = rejection,
             )
         }
     }
@@ -179,8 +185,17 @@ fun AppCard(
 fun AppStatusButton(
     status: AppStatus,
     onInstallOrUpdate: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    rejection: SignerRejection? = null,
 ) {
+    // Sperre vor jedem Status: Ein Eintrag mit fremder Signatur ist weder installierbar noch
+    // „geöffnet“ – die Begründung steht als Beschriftung am Knopf.
+    if (rejection != null) {
+        OutlinedButton(onClick = {}, enabled = false) {
+            Text(stringResource(rejection.shortLabelRes()))
+        }
+        return
+    }
     when (status) {
         is AppStatus.NotInstalled -> {
             Button(onClick = onInstallOrUpdate) {
@@ -219,7 +234,8 @@ fun AppDetailSheet(
     installedVersion: String?,
     verified: Boolean,
     onInstallOrUpdate: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    rejection: SignerRejection? = null,
 ) {
     val context = LocalContext.current
     val sizeStr = remember(entry.sizeBytes) { Formatter.formatShortFileSize(context, entry.sizeBytes) }
@@ -227,7 +243,21 @@ fun AppDetailSheet(
     Column(modifier = Modifier.padding(16.dp).fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(entry.displayName, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            AppStatusButton(status = status, onInstallOrUpdate = onInstallOrUpdate, onOpen = onOpen)
+            AppStatusButton(
+                status = status,
+                onInstallOrUpdate = onInstallOrUpdate,
+                onOpen = onOpen,
+                rejection = rejection,
+            )
+        }
+
+        if (rejection != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                stringResource(rejection.detailRes()),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.error,
+            )
         }
 
         // Nur nach tatsächlich bestandener Prüfung dieser Installation – eine Sicherheitsanzeige,
@@ -257,6 +287,22 @@ fun AppDetailSheet(
         }
         Spacer(modifier = Modifier.height(32.dp))
     }
+}
+
+@StringRes
+private fun SignerRejection.shortLabelRes(): Int = when (this) {
+    SignerRejection.NOT_A_TARGET -> R.string.signer_blocked_not_target
+    SignerRejection.APPSTORE_SIGNER_UNKNOWN -> R.string.signer_blocked_unknown
+    SignerRejection.MALFORMED_SIGNER -> R.string.signer_blocked_malformed
+    SignerRejection.FOREIGN_SIGNER -> R.string.signer_blocked_foreign
+}
+
+@StringRes
+private fun SignerRejection.detailRes(): Int = when (this) {
+    SignerRejection.NOT_A_TARGET -> R.string.signer_detail_not_target
+    SignerRejection.APPSTORE_SIGNER_UNKNOWN -> R.string.signer_detail_unknown
+    SignerRejection.MALFORMED_SIGNER -> R.string.signer_detail_malformed
+    SignerRejection.FOREIGN_SIGNER -> R.string.signer_detail_foreign
 }
 
 @Composable

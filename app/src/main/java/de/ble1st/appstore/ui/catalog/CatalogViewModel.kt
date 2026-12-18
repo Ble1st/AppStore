@@ -10,6 +10,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.ble1st.appstore.AppStoreApp
 import de.ble1st.appstore.R
+import de.ble1st.appstore.data.AppSigner
 import de.ble1st.appstore.data.CatalogEntry
 import de.ble1st.appstore.data.CatalogException
 import de.ble1st.appstore.data.CatalogFormatException
@@ -20,6 +21,8 @@ import de.ble1st.appstore.data.CatalogSnapshot
 import de.ble1st.appstore.data.CatalogTransportException
 import de.ble1st.appstore.data.InstallEvents
 import de.ble1st.appstore.data.InstallResult
+import de.ble1st.appstore.data.InstallTargetPolicy
+import de.ble1st.appstore.data.SignerRejection
 import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -64,6 +67,12 @@ data class CatalogUiState(
      * geprüft war.
      */
     val verifiedPackages: Set<String> = emptySet(),
+    /**
+     * Einträge, deren Signatur nicht zur Policy der Installationsziele passt (siehe
+     * [InstallTargetPolicy]). Sie bleiben sichtbar, sind aber nicht installierbar – eine still
+     * verschwundene App wäre schlimmer als eine sichtbar gesperrte.
+     */
+    val signerRejections: Map<String, SignerRejection> = emptyMap(),
     val message: UserMessage? = null,
 )
 
@@ -74,6 +83,9 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
 
     /** Installationen laufen strikt nacheinander – parallele Sessions bringen nur Dialog-Chaos. */
     private val installMutex = Mutex()
+
+    /** Katalogstand, für den zuletzt automatisch aktualisiert wurde – verhindert Wiederholungen. */
+    private var autoUpdateDoneFor = -1L
 
     init {
         viewModelScope.launch {
@@ -113,6 +125,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             result.onSuccess { snapshot ->
                 _uiState.update { it.copy(loading = false).withSnapshot(snapshot) }
                 updateAppStatuses()
+                maybeAutoUpdate(snapshot.timestamp)
             }
             result.onFailure { e ->
                 Log.e(TAG, "Katalog konnte nicht geladen werden", e)
@@ -172,22 +185,65 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        _uiState.update { it.copy(appStatuses = statuses, installedVersions = versions) }
+        // Der eigene Fingerabdruck wird bei jedem Durchlauf neu gelesen: Er ändert sich nur mit
+        // einem neuen Store-Zertifikat, und genau dann soll nichts Altes mehr installierbar sein.
+        val appStoreSigner = AppSigner.selfSha256(getApplication<Application>())
+        val rejections = current.entries.mapNotNull { entry ->
+            InstallTargetPolicy.rejectionFor(entry, appStoreSigner)?.let { entry.packageName to it }
+        }.toMap()
+
+        _uiState.update {
+            it.copy(appStatuses = statuses, installedVersions = versions, signerRejections = rejections)
+        }
+    }
+
+    /**
+     * Automatisches Aktualisieren: nach einem frischen Katalog-Abruf werden alle installierten Apps
+     * mit neuerer Version nacheinander installiert – je Katalogstand einmal. Android zeigt dabei
+     * seinen eigenen Bestätigungsdialog, außer der Store ist Geräteverwalter; das ist die Grenze
+     * ohne Systemprivilegien, nicht der fehlende Wille dazu.
+     */
+    private suspend fun maybeAutoUpdate(catalogTimestamp: Long) {
+        if (catalogTimestamp <= 0 || catalogTimestamp <= autoUpdateDoneFor) return
+        // Direkt aus den Einstellungen lesen statt aus einem zweiten Collector: der könnte beim
+        // ersten Katalog-Abruf noch nicht gelaufen sein und das Update stillschweigend auslassen.
+        if (!app.settingsStore.settings.first().autoUpdate) return
+        val state = _uiState.value
+        val updatable = state.entries.filter {
+            state.appStatuses[it.packageName] is AppStatus.UpdateAvailable &&
+                it.packageName !in state.signerRejections
+        }
+        if (updatable.isEmpty()) return
+        autoUpdateDoneFor = catalogTimestamp
+        Log.i(TAG, "Automatisches Update: ${updatable.size} Apps auf Katalogstand $catalogTimestamp")
+        installAll(updatable)
     }
 
     fun installOrUpdateApp(entry: CatalogEntry) {
+        val rejection = _uiState.value.signerRejections[entry.packageName]
+        if (rejection != null) {
+            _uiState.update { it.copy(message = UserMessage(R.string.install_blocked, entry.displayName)) }
+            return
+        }
         setStatus(entry.packageName, AppStatus.Queued)
         viewModelScope.launch { installQueued(entry) }
     }
 
     /** Alle verfügbaren Updates – nacheinander, jedes erst nach dem Ergebnis des vorherigen. */
     fun updateAll() {
-        val updatable = _uiState.value.entries.filter {
-            _uiState.value.appStatuses[it.packageName] is AppStatus.UpdateAvailable
-        }
-        updatable.forEach { setStatus(it.packageName, AppStatus.Queued) }
+        val state = _uiState.value
+        installAll(
+            state.entries.filter {
+                state.appStatuses[it.packageName] is AppStatus.UpdateAvailable &&
+                    it.packageName !in state.signerRejections
+            }
+        )
+    }
+
+    private fun installAll(entries: List<CatalogEntry>) {
+        entries.forEach { setStatus(it.packageName, AppStatus.Queued) }
         viewModelScope.launch {
-            for (entry in updatable) installQueued(entry)
+            for (entry in entries) installQueued(entry)
         }
     }
 

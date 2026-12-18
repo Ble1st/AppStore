@@ -32,6 +32,11 @@ jobs:
           IST=$(sha256sum -- "$JAR" | cut -d' ' -f1)
           [ "$IST" = "$ERWARTET" ] || { echo "Wrapper weicht ab ($IST != $ERWARTET)" >&2; exit 1; }
 
+      - name: Katalog-Werkzeug pruefen
+        run: |
+          python3 -m pip install --quiet cryptography
+          python3 -m unittest discover -s tools -p 'test_*.py'
+
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       - name: Gradle-Pflichtlauf

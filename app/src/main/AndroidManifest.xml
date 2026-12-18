@@ -15,16 +15,20 @@
 
     <!-- Paket-Sichtbarkeit (Android 11+): Ohne diese Einträge liefert getPackageInfo() für nicht
          selbst installierte Apps immer "nicht installiert" – Status-Anzeige, "Öffnen" und der
-         Downgrade-Schutz in ApkVerification wären blind. Der Store verteilt nur die eigenen
-         Suite-Apps (ein Server, siehe CatalogRepository), daher eine feste Liste statt
-         QUERY_ALL_PACKAGES. Neue Suite-Apps hier ergänzen. -->
+         Downgrade-Schutz in ApkVerification wären blind. Der Store verteilt nur seine
+         Installationsziele (InstallTargets.kt: Suite-Apps plus Vigil, siehe auch
+         tools/installziele.json), daher eine feste Liste statt QUERY_ALL_PACKAGES. Neue Ziele hier
+         und in InstallTargets.kt ergänzen. -->
     <queries>
         <package android:name="de.ble1st.betrachter" />
         <package android:name="de.ble1st.dateimanager" />
         <package android:name="de.ble1st.galerie" />
         <package android:name="de.ble1st.kalender" />
         <package android:name="de.ble1st.nachrichten" />
+        <package android:name="de.ble1st.netzwerkzeug" />
         <package android:name="de.ble1st.silberling" />
+        <package android:name="de.ble1st.telefon" />
+        <package android:name="de.ble1st.vigil" />
         <package android:name="de.ble1st.warden" />
     </queries>
 
