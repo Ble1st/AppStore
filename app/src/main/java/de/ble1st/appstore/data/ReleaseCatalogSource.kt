@@ -49,12 +49,11 @@ class ReleaseCatalogSource(
         }
 
         if (entries.isEmpty() && unerreichbar == targets.size) {
-            return@withContext Result.failure(
-                CatalogTransportException("Kein Ziel erreichbar (GitHub nicht abfragbar)")
-            )
+            Result.failure(CatalogTransportException("Kein Ziel erreichbar (GitHub nicht abfragbar)"))
+        } else {
+            Log.i(TAG, "Releases gelesen: ${entries.size} Einträge, ${skipped.size} übersprungen")
+            Result.success(ReleaseSnapshot(entries, skipped))
         }
-        Log.i(TAG, "Releases gelesen: ${entries.size} Einträge, ${skipped.size} übersprungen")
-        Result.success(ReleaseSnapshot(entries, skipped))
     }
 
     private companion object {
