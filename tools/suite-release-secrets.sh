@@ -4,8 +4,9 @@ set -euo pipefail
 # Signierungs-Secrets für alle Apps der Suite – außer Vigil (eigene VIGIL_*-Secrets).
 # Alle Suite-Apps und der App Store teilen damit ein Zertifikat; genau das verlangt die
 # Signatur-Policy des Stores (InstallTargetPolicy, tools/installziele.json). Vigil ist die einzige
-# erlaubte Ausnahme. Am Ende wird der Fingerabdruck ausgegeben: Er gehört als
-# APPSTORE_SIGNER_SHA256 in den Katalog-Bau (.github/workflows/katalog.yml).
+# erlaubte Ausnahme. Der Fingerabdruck des Zertifikats wird in jedes Repo als
+# APPSTORE_SIGNER_SHA256 gelegt: Damit vergleicht der Release-Workflow jeder App ihre Signatur mit
+# dem Store-Schlüssel, und der Katalog-Bau (.github/workflows/katalog.yml) nutzt denselben Wert.
 # Aufruf: tools/suite-release-secrets.sh [pfad/zum/release.jks]
 # Voraussetzung: gh (angemeldet) und keytool (JDK) im Pfad.
 
@@ -35,6 +36,10 @@ else
   keytool -list -keystore "$KEYSTORE" -alias "$ALIAS" -storepass "$pass" >/dev/null
 fi
 
+FINGERABDRUCK=$(keytool -list -v -keystore "$KEYSTORE" -alias "$ALIAS" -storepass "$pass" \
+  | sed -n 's/^[[:space:]]*SHA256: //p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
+[ -n "$FINGERABDRUCK" ] || { echo "Fingerabdruck nicht lesbar." >&2; exit 1; }
+
 TMP_B64="$(mktemp)"
 trap 'rm -f "$TMP_B64"' EXIT
 chmod 600 "$TMP_B64"
@@ -46,11 +51,11 @@ for repo in $REPOS; do
   printf '%s' "$pass" | gh secret set RELEASE_STORE_PASSWORD --repo "$ORG/$repo"
   printf '%s' "$pass" | gh secret set RELEASE_KEY_PASSWORD --repo "$ORG/$repo"
   printf '%s' "$ALIAS" | gh secret set RELEASE_KEY_ALIAS --repo "$ORG/$repo"
+  printf '%s' "$FINGERABDRUCK" | gh secret set APPSTORE_SIGNER_SHA256 --repo "$ORG/$repo"
 done
 
-echo "Fingerabdruck des Release-Zertifikats (SHA-256):"
-keytool -list -v -keystore "$KEYSTORE" -alias "$ALIAS" -storepass "$pass" \
-  | sed -n 's/^[[:space:]]*SHA256: //p' | head -1
+echo "Fingerabdruck des Release-Zertifikats (SHA-256): $FINGERABDRUCK"
+echo "Als APPSTORE_SIGNER_SHA256 in allen Suite-Repos gesetzt."
 
 echo "Fertig. Vigil wurde ausgelassen (nutzt eigene VIGIL_*-Secrets und seinen eigenen Schlüssel)."
 echo "Backup-Hinweis: $KEYSTORE gehört in den Passwort-Manager/Backup."

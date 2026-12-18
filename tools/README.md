@@ -15,8 +15,12 @@ Vigil. Für jede dieser Apps gilt eine Signatur-Policy (`InstallTargetPolicy` in
 
 Alles andere wird abgelehnt, auch ein Eintrag mit gültiger Katalog-Signatur aber fremdem Signierer.
 Suite-Apps müssen deshalb mit dem Store-Schlüssel signiert sein; `tools/suite-release-secrets.sh`
-legt dafür denselben Keystore in alle Suite-Repos. Vigil ist die einzige Ausnahme und bleibt auf
-seinem eigenen Schlüssel. Ändert sich ein Pin, ist das ein Store-Update – keine Serverentscheidung.
+legt dafür denselben Keystore in alle Suite-Repos und schreibt den Fingerabdruck als Secret
+`APPSTORE_SIGNER_SHA256` dazu. Damit vergleicht der Release-Workflow jeder App ihre fertige Signatur
+mit dem Store-Schlüssel (Abweichung bricht den Release ab), und der Katalog-Bau nutzt denselben
+Wert für `--appstore-signer`. Die App prüft es beim Installieren ein drittes Mal. Vigil ist die
+einzige Ausnahme und bleibt auf seinem eigenen Schlüssel. Ändert sich ein Pin, ist das ein
+Store-Update – keine Serverentscheidung.
 
 Voraussetzung: `pip install cryptography` (Python 3).
 
