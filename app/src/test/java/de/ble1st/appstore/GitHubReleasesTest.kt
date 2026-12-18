@@ -97,8 +97,9 @@ class GitHubReleasesTest {
     }
 
     @Test
-    fun `altes app-release.apk neben dem neuen Namen wird ignoriert`() {
+    fun `altes app-release-APK neben dem neuen Namen wird ignoriert`() {
         val basis = "https://github.com/ble1st-labs/Netzwerkzeug/releases/download/v0.1/"
+        val neuerName = "netzwerkzeug-0.1.apk"
         val release = ReleaseFixtures.json(
             assets = listOf(
                 ReleaseFixtures.asset(
@@ -106,12 +107,12 @@ class GitHubReleasesTest {
                     digest = "sha256:" + "11".repeat(32),
                     url = basis + "app-release.apk",
                 ),
-                ReleaseFixtures.asset(name = "netzwerkzeug-0.1.apk", url = basis + "netzwerkzeug-0.1.apk"),
+                ReleaseFixtures.asset(name = neuerName, url = basis + neuerName),
             ),
         )
         val entry = GitHubReleases.parse(netzwerkzeug, appStoreSigner, release).entry ?: error("kein Eintrag")
         assertEquals("ef".repeat(32), entry.sha256)
-        assertTrue(entry.downloadUrl.endsWith("netzwerkzeug-0.1.apk"))
+        assertTrue(entry.downloadUrl.endsWith(neuerName))
     }
 
     @Test
