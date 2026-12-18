@@ -19,7 +19,11 @@ legt dafür denselben Keystore in alle Suite-Repos und schreibt den Fingerabdruc
 `APPSTORE_SIGNER_SHA256` dazu. Damit vergleicht der Release-Workflow jeder App ihre fertige Signatur
 mit dem Store-Schlüssel (Abweichung bricht den Release ab), und der Katalog-Bau nutzt denselben
 Wert für `--appstore-signer`. Die App prüft es beim Installieren ein drittes Mal – und zwar auch
-dann, wenn beim Katalog-Bau kein Store-Fingerabdruck vorlag. Vigil ist die
+dann, wenn beim Katalog-Bau kein Store-Fingerabdruck vorlag.
+
+Der Release des App Stores selbst (`.github/workflows/release.yml`) legt ein GitHub-Release an und
+prüft vorher, dass der erwartete Katalog-Schlüssel (`APPSTORE_CATALOG_PUBKEY`) wirklich im APK
+steckt: Ein Store ohne eingebauten Schlüssel würde jeden Katalog verwerfen. Vigil ist die
 einzige Ausnahme und bleibt auf seinem eigenen Schlüssel. Ändert sich ein Pin, ist das ein
 Store-Update – keine Serverentscheidung.
 
