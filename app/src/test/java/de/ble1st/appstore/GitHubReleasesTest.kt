@@ -94,6 +94,18 @@ class GitHubReleasesTest {
     }
 
     @Test
+    fun `umbenanntes Asset neben Beidateien wird angenommen`() {
+        val release = json(
+            assets = listOf(
+                asset(name = "galerie-0.1.apk", url = "https://github.com/ble1st-labs/Galerie/releases/download/v0.1/galerie-0.1.apk"),
+                asset(name = "mapping.txt", digest = null),
+            ),
+        )
+        val entry = GitHubReleases.parse(galerie, appStoreSigner, release).entry ?: error("kein Eintrag")
+        assertEquals("https://github.com/ble1st-labs/Galerie/releases/download/v0.1/galerie-0.1.apk", entry.downloadUrl)
+    }
+
+    @Test
     fun `ohne erwarteten Signierer wird abgelehnt`() {
         val lookup = GitHubReleases.parse(galerie, null, json())
         assertNull(lookup.entry)
