@@ -102,13 +102,17 @@ fun CatalogScreen(viewModel: CatalogViewModel, onOpenSettings: () -> Unit) {
         Box(modifier = Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
             when {
                 state.loading -> CircularProgressIndicator()
-                state.entries.isEmpty() -> EmptyState(state.notice)
+                state.entries.isEmpty() -> EmptyState(state.notice, state.source)
                 else -> LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                 ) {
                     item(key = "catalog_header") {
-                        CatalogHeader(timestamp = state.catalogTimestamp, fromCache = state.fromCache)
+                        CatalogHeader(
+                            timestamp = state.catalogTimestamp,
+                            fromCache = state.fromCache,
+                            source = state.source,
+                        )
                     }
                     items(state.entries, key = { it.packageName }) { entry ->
                         val status = state.appStatuses[entry.packageName] ?: AppStatus.NotInstalled
@@ -354,9 +358,18 @@ fun BasicMarkdown(text: String) {
     }
 }
 
-/** Stand des signierten Katalogs – macht sichtbar, ob man gerade eine alte Offline-Kopie sieht. */
+/** Stand und Herkunft der Liste – macht sichtbar, ob man eine alte Kopie oder GitHub sieht. */
 @Composable
-private fun CatalogHeader(timestamp: Long, fromCache: Boolean) {
+private fun CatalogHeader(timestamp: Long, fromCache: Boolean, source: CatalogSource) {
+    if (source == CatalogSource.RELEASES) {
+        Text(
+            text = stringResource(R.string.catalog_header_releases),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        return
+    }
     if (timestamp <= 0) return
     val date = remember(timestamp) {
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
@@ -371,7 +384,7 @@ private fun CatalogHeader(timestamp: Long, fromCache: Boolean) {
 }
 
 @Composable
-private fun EmptyState(notice: CatalogNotice = CatalogNotice.NONE) {
+private fun EmptyState(notice: CatalogNotice = CatalogNotice.NONE, source: CatalogSource = CatalogSource.SERVER) {
     Column(
         modifier = Modifier.padding(32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -388,11 +401,12 @@ private fun EmptyState(notice: CatalogNotice = CatalogNotice.NONE) {
             style = MaterialTheme.typography.titleLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        val hint = when (notice) {
-            CatalogNotice.NONE -> null
-            CatalogNotice.NO_SERVER -> R.string.empty_no_server
-            CatalogNotice.NO_KEY -> R.string.empty_no_key
-            CatalogNotice.NOT_LOADED -> R.string.empty_not_loaded
+        val hint = when {
+            source == CatalogSource.RELEASES && notice == CatalogNotice.NOT_LOADED -> R.string.empty_no_releases
+            notice == CatalogNotice.NONE -> null
+            notice == CatalogNotice.NO_SERVER -> R.string.empty_no_server
+            notice == CatalogNotice.NO_KEY -> R.string.empty_no_key
+            else -> R.string.empty_not_loaded
         }
         if (hint != null) {
             Text(

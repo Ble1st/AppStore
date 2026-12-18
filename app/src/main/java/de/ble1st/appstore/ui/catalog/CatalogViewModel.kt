@@ -49,6 +49,9 @@ data class UserMessage(@StringRes val textRes: Int, val arg: String? = null, val
 /** Warum die Liste leer ist – die leere Ansicht erklärt es, statt nur „nichts da“ zu zeigen. */
 enum class CatalogNotice { NONE, NO_SERVER, NO_KEY, NOT_LOADED }
 
+/** Woher die Einträge stammen: signierter Server-Katalog oder die Releases der Repos selbst. */
+enum class CatalogSource { SERVER, RELEASES }
+
 data class CatalogUiState(
     val serverUrl: String = "",
     val loading: Boolean = false,
@@ -58,6 +61,8 @@ data class CatalogUiState(
     /** true, solange nur der Zwischenspeicher angezeigt wird (letzter Abruf fehlgeschlagen/ausstehend). */
     val fromCache: Boolean = false,
     val notice: CatalogNotice = CatalogNotice.NONE,
+    /** Ohne Server-Adresse fragt der Store die GitHub-Releases der Ziele selbst ab. */
+    val source: CatalogSource = CatalogSource.SERVER,
     val appStatuses: Map<String, AppStatus> = emptyMap(),
     /** Installierte Version je Paket (versionName), sofern für diese App sichtbar. */
     val installedVersions: Map<String, String> = emptyMap(),
@@ -85,7 +90,10 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     /** Installationen laufen strikt nacheinander – parallele Sessions bringen nur Dialog-Chaos. */
     private val installMutex = Mutex()
 
-    /** Katalogstand, für den zuletzt automatisch aktualisiert wurde – verhindert Wiederholungen. */
+    /** Laufende Nummer jedes erfolgreichen Ladens – verhindert doppelte Auto-Updates. */
+    private var loadGeneration = 0L
+
+    /** Ladevorgang, für den zuletzt automatisch aktualisiert wurde. */
     private var autoUpdateDoneFor = -1L
 
     init {
@@ -96,9 +104,10 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 .collect { url ->
                     // Erst den geprüften Zwischenspeicher zeigen (offline nutzbar), dann neu laden.
                     val cached = app.catalogRepository.loadCached(url)
+                    val quelle = if (url.isBlank()) CatalogSource.RELEASES else CatalogSource.SERVER
                     _uiState.update {
-                        if (cached != null) it.copy(serverUrl = url).withSnapshot(cached)
-                        else it.copy(serverUrl = url, entries = emptyList(), catalogTimestamp = 0, fromCache = false)
+                        if (cached != null) it.copy(serverUrl = url, source = quelle).withSnapshot(cached)
+                        else it.copy(serverUrl = url, source = quelle, entries = emptyList(), catalogTimestamp = 0, fromCache = false)
                     }
                     if (cached != null) updateAppStatuses()
                     refresh()
@@ -109,11 +118,10 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
     fun refresh() {
         val url = _uiState.value.serverUrl
         if (url.isBlank()) {
-            _uiState.update {
-                it.copy(loading = false, entries = emptyList(), catalogTimestamp = 0, fromCache = false, notice = CatalogNotice.NO_SERVER)
-            }
+            refreshFromReleases()
             return
         }
+        _uiState.update { it.copy(source = CatalogSource.SERVER) }
         if (!app.catalogRepository.hasPublicKey) {
             Log.w(TAG, "Kein Katalog-Schlüssel eingebaut – Katalog bleibt leer")
             _uiState.update { it.copy(loading = false, entries = emptyList(), notice = CatalogNotice.NO_KEY) }
@@ -126,7 +134,7 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             result.onSuccess { snapshot ->
                 _uiState.update { it.copy(loading = false).withSnapshot(snapshot) }
                 updateAppStatuses()
-                maybeAutoUpdate(snapshot.timestamp)
+                maybeAutoUpdate(++loadGeneration)
             }
             result.onFailure { e ->
                 Log.e(TAG, "Katalog konnte nicht geladen werden", e)
@@ -135,6 +143,49 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                         loading = false,
                         notice = if (it.entries.isEmpty()) CatalogNotice.NOT_LOADED else CatalogNotice.NONE,
                         message = messageFor(e),
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Ohne Server-Adresse ist die Quelle GitHub: Der Store fragt jedes Installationsziel nach
+     * seinem neuesten Release und zeigt die APK daraus an. Geprüft wird genauso streng wie beim
+     * Server-Katalog (SHA-256 und Größe aus dem Asset-Digest, Signierer aus der Policy).
+     */
+    private fun refreshFromReleases() {
+        _uiState.update { it.copy(loading = it.entries.isEmpty(), notice = CatalogNotice.NONE, source = CatalogSource.RELEASES) }
+        viewModelScope.launch {
+            val result = app.releaseCatalogSource.load()
+            result.onSuccess { snapshot ->
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        entries = snapshot.entries,
+                        catalogTimestamp = 0,
+                        fromCache = false,
+                        source = CatalogSource.RELEASES,
+                        notice = if (snapshot.entries.isEmpty()) CatalogNotice.NOT_LOADED else CatalogNotice.NONE,
+                        message = if (snapshot.entries.isEmpty()) {
+                            UserMessage(R.string.error_releases_empty, snapshot.skipped.size.toString())
+                        } else {
+                            null
+                        },
+                    )
+                }
+                Log.i(TAG, "Releases geladen: ${snapshot.entries.size} Einträge, ${snapshot.skipped.size} übersprungen")
+                updateAppStatuses()
+                maybeAutoUpdate(++loadGeneration)
+            }
+            result.onFailure { e ->
+                Log.e(TAG, "Releases konnten nicht geladen werden", e)
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        entries = if (it.source == CatalogSource.RELEASES) emptyList() else it.entries,
+                        notice = CatalogNotice.NOT_LOADED,
+                        message = UserMessage(R.string.error_releases, e.message.orEmpty()),
                     )
                 }
             }
@@ -175,12 +226,16 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val packageInfo = pm.getPackageInfo(entry.packageName, 0)
                 val versionCode = PackageInfoCompat.getLongVersionCode(packageInfo)
-                versions[entry.packageName] = packageInfo.versionName ?: versionCode.toString()
-                statuses[entry.packageName] = if (versionCode < entry.versionCode) {
-                    AppStatus.UpdateAvailable
+                val installiert = packageInfo.versionName ?: versionCode.toString()
+                versions[entry.packageName] = installiert
+                // Ohne Versionscode im Eintrag (GitHub-Release ohne Angabe in den Notizen)
+                // entscheidet der Versionsname; die APK selbst prüft der Installer.
+                val aktuell = if (entry.versionCode > 0) {
+                    versionCode >= entry.versionCode
                 } else {
-                    AppStatus.Installed
+                    installiert == entry.versionName
                 }
+                statuses[entry.packageName] = if (aktuell) AppStatus.Installed else AppStatus.UpdateAvailable
             } catch (e: PackageManager.NameNotFoundException) {
                 statuses[entry.packageName] = AppStatus.NotInstalled
             }
@@ -204,8 +259,8 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
      * seinen eigenen Bestätigungsdialog, außer der Store ist Geräteverwalter; das ist die Grenze
      * ohne Systemprivilegien, nicht der fehlende Wille dazu.
      */
-    private suspend fun maybeAutoUpdate(catalogTimestamp: Long) {
-        if (catalogTimestamp <= 0 || catalogTimestamp <= autoUpdateDoneFor) return
+    private suspend fun maybeAutoUpdate(generation: Long) {
+        if (generation <= autoUpdateDoneFor) return
         // Direkt aus den Einstellungen lesen statt aus einem zweiten Collector: der könnte beim
         // ersten Katalog-Abruf noch nicht gelaufen sein und das Update stillschweigend auslassen.
         if (!app.settingsStore.settings.first().autoUpdate) return
@@ -215,8 +270,8 @@ class CatalogViewModel(application: Application) : AndroidViewModel(application)
                 it.packageName !in state.signerRejections
         }
         if (updatable.isEmpty()) return
-        autoUpdateDoneFor = catalogTimestamp
-        Log.i(TAG, "Automatisches Update: ${updatable.size} Apps auf Katalogstand $catalogTimestamp")
+        autoUpdateDoneFor = generation
+        Log.i(TAG, "Automatisches Update: ${updatable.size} Apps aus Ladevorgang $generation")
         installAll(updatable)
     }
 

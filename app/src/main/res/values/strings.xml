@@ -19,6 +19,8 @@
     <string name="empty_not_loaded">Der Katalog konnte nicht geladen oder geprüft werden. Mit „Aktualisieren“ erneut versuchen.</string>
     <string name="catalog_header">Katalog vom %1$s · Signatur geprüft</string>
     <string name="catalog_header_cached">Katalog vom %1$s · zwischengespeichert (offline)</string>
+    <string name="catalog_header_releases">Neueste Releases der Repos · Signatur wird beim Installieren geprüft</string>
+    <string name="empty_no_releases">Noch kein Release gefunden. Sobald ein Repo eines veröffentlicht, erscheint die App hier.</string>
     <string name="detail_verified">Prüfsumme und Signatur geprüft</string>
     <string name="detail_size">Größe: %1$s</string>
     <string name="detail_version">Version: %1$s</string>
@@ -43,6 +45,8 @@
     <string name="install_blocked">%1$s ist gesperrt: Die Signatur passt nicht zu diesem Store</string>
     <string name="error_catalog">Katalog konnte nicht geladen werden: %1$s</string>
     <string name="error_catalog_no_key">Kein Katalog-Schlüssel eingebaut – Katalog deaktiviert</string>
+    <string name="error_releases">Releases nicht abrufbar: %1$s</string>
+    <string name="error_releases_empty">Kein Release gefunden – %1$s Ziele ohne abrufbare APK</string>
     <string name="error_catalog_signature">Katalog abgelehnt: Signatur ungültig</string>
     <string name="error_catalog_replay">Katalog abgelehnt: älter als der zuletzt angenommene Stand</string>
     <string name="error_catalog_format">Katalog abgelehnt: ungültiger Inhalt (%1$s)</string>
@@ -55,6 +59,7 @@
     <string name="settings_server_label">Server-Adresse</string>
     <string name="settings_server_placeholder">https://beispiel.de/appstore</string>
     <string name="settings_server_https_only">Nur https:// wird akzeptiert</string>
+    <string name="settings_server_releases_hint">Leer lassen: Der Store fragt dann die GitHub-Releases der Installationsziele selbst ab und aktualisiert daraus.</string>
     <string name="settings_autoupdate_label">Updates automatisch installieren</string>
     <string name="settings_autoupdate_hint">Nach jedem Katalog-Abruf werden installierte Apps nacheinander aktualisiert – je Katalogstand einmal. Android zeigt dabei seinen eigenen Bestätigungsdialog, außer der Store ist Geräteverwalter.</string>
     <string name="lizenzen_title">Lizenzen</string>

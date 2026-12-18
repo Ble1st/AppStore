@@ -150,10 +150,28 @@ Tests des Werkzeugs: `python3 -m unittest discover -s tools -p 'test_*.py'`. Sie
 anderem, dass `tools/installziele.json`, `InstallTargets.kt` und das `<queries>`-Manifest dieselben
 Ziele und denselben Vigil-Pin nennen, und dass ein Lauf ohne Secrets funktioniert.
 
-## 6. Auto-Update in der App
+## 6. Ohne Server: Releases direkt aus den Repos
 
-Nach jedem erfolgreichen Katalog-Abruf vergleicht der Store die installierten Versionen der
-Installationsziele mit dem Katalog und installiert neuere Versionen nacheinander – je Katalogstand
+Bleibt die Server-Adresse in der App leer, fragt der Store die Installationsziele selbst ab:
+`GET https://api.github.com/repos/<owner>/<repo>/releases/latest` je Ziel, daraus wird ein
+Katalogeintrag (`GitHubReleases.kt`). Angezeigt, geladen und automatisch aktualisiert wird wie beim
+Server-Katalog – geprüft wird genauso streng:
+
+- `sha256` und `sizeBytes` stammen aus dem `digest` des Release-Assets; ohne `sha256`-Digest gibt es
+  keinen Eintrag.
+- `signerSha256` kommt **nicht** aus der Antwort, sondern aus der Policy: erwartet wird das
+  Zertifikat des Stores bzw. Vigils Pin. Der Installer prüft danach die echte Signatur der APK.
+- Entwürfe und Vorabversionen werden ignoriert, `downloadUrl` muss https sein, es darf genau ein
+  `.apk`-Asset geben.
+- Den Versionscode liest die App aus den Release-Notizen (`… (versionCode 1) …`). Fehlt er, bleibt
+  er unbekannt; dann entscheidet die APK selbst, Downgrade-Schutz und Mindestversion gelten weiter.
+
+Die APKs müssen also nur als Release-Asset veröffentlicht sein – kein eigener Dateiserver nötig.
+
+## 7. Auto-Update in der App
+
+Nach jedem erfolgreichen Abruf (Server-Katalog oder Releases) vergleicht der Store die installierten
+Versionen der Installationsziele und installiert neuere nacheinander – je Katalogstand
 einmal, abschaltbar unter Einstellungen („Updates automatisch installieren“). Android zeigt dabei
 seinen eigenen Bestätigungsdialog, außer der Store ist Geräteverwalter; still installieren darf nur
 ein privilegierter Installer. Nur Einträge, die die Signatur-Policy bestehen, werden automatisch

@@ -104,3 +104,37 @@ class ApkVerificationTest {
         ApkVerification.copyExactly(ByteArrayInputStream(ByteArray(99)), ByteArrayOutputStream(), 100)
     }
 }
+
+/**
+ * Einträge aus GitHub-Releases kennen ihren Versionscode nicht immer (die Notizen nennen ihn nur,
+ * wenn der Workflow ihn mitschreibt). Dann entscheidet die APK selbst – die übrigen Prüfungen
+ * bleiben Pflicht.
+ */
+class ApkVersionUnbekanntTest {
+    private fun eintrag(versionCode: Long, minVersionCode: Long = 5) = CatalogEntry(
+        id = "x", displayName = "X", packageName = "de.ble1st.galerie", versionName = "1.0",
+        versionCode = versionCode, sizeBytes = 1000, sha256 = "a".repeat(64),
+        downloadUrl = "https://beispiel.de/app.apk", signerSha256 = "b".repeat(64),
+        minVersionCode = minVersionCode,
+    )
+
+    @Test
+    fun `ohne Versionscode im Eintrag zaehlt die Version der APK`() {
+        ApkVerification.requirePackageAndVersion(
+            "de.ble1st.galerie", 7, eintrag(versionCode = 0), installedVersionCode = 5
+        )
+        ApkVerification.requirePackageAndVersion(
+            "de.ble1st.galerie", 7, eintrag(versionCode = 0), installedVersionCode = null
+        )
+    }
+
+    @Test(expected = SecurityException::class)
+    fun `ohne Versionscode bleibt der Downgrade-Schutz`() = ApkVerification.requirePackageAndVersion(
+        "de.ble1st.galerie", 4, eintrag(versionCode = 0, minVersionCode = 0), installedVersionCode = 5
+    )
+
+    @Test(expected = SecurityException::class)
+    fun `ohne Versionscode gilt weiter die Mindestversion`() = ApkVerification.requirePackageAndVersion(
+        "de.ble1st.galerie", 4, eintrag(versionCode = 0), installedVersionCode = null
+    )
+}

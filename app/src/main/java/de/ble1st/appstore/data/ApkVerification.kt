@@ -87,6 +87,11 @@ object ApkVerification {
      * Paketname, Mindestversion und Downgrade-Schutz. [installedVersionCode] ist null, wenn das
      * Paket nicht installiert (oder für diese App nicht sichtbar) ist – Downgrades verhindert das
      * System dann zusätzlich selbst, da wir nie INSTALL_ALLOW_DOWNGRADE setzen.
+     *
+     * `entry.versionCode == 0` heißt „unbekannt“: Das kommt vor, wenn der Eintrag aus einem
+     * GitHub-Release stammt und dessen Notizen keinen Versionscode nennen. Dann entscheidet die
+     * APK selbst über ihre Version; Pflicht bleiben Paketname, Mindestversion und der
+     * Downgrade-Schutz gegen die installierte Version.
      */
     fun requirePackageAndVersion(
         apkPackageName: String,
@@ -100,7 +105,7 @@ object ApkVerification {
         if (apkVersionCode < entry.minVersionCode) {
             throw SecurityException("Versionscode $apkVersionCode < Mindestversion ${entry.minVersionCode}")
         }
-        if (apkVersionCode != entry.versionCode) {
+        if (entry.versionCode > 0 && apkVersionCode != entry.versionCode) {
             throw SecurityException("Versionscode $apkVersionCode weicht vom Katalog (${entry.versionCode}) ab")
         }
         if (installedVersionCode != null && apkVersionCode < installedVersionCode) {
