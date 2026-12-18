@@ -11,11 +11,13 @@ Befehle:
   entry   APK --id ID --url URL         Katalogeintrag (JSON) für eine APK ausgeben: SHA-256,
           [--name NAME]                 Größe und – falls apksigner verfügbar – Paketname, Version
                                         und Signierer-Fingerabdruck.
-  sync    --catalog PFAD --apk-url URL  Katalog aus den Installationszielen bauen (tools/
-          [--targets DATEI]             installziele.json): je Ziel die neueste APK aus Release
-          [--private PEM]               oder Workflow-Artefakt des Repos holen, Signierer gegen die
-          [--appstore-signer HEX]       Policy prüfen, APKs in PFAD/apk/ legen und den Katalog
-          [--workdir DIR] [--only IDS]  schreiben (mit --private gleich signieren).
+  sync    --catalog PFAD                Katalog aus den Installationszielen bauen (tools/
+          [--apk-url URL]               installziele.json): je Ziel die neueste APK aus Release
+          [--targets DATEI]             oder Workflow-Artefakt des Repos holen, Signierer gegen die
+          [--private PEM]               Policy prüfen und den Katalog schreiben. Ohne --apk-url
+          [--appstore-signer HEX]       zeigen die Einträge direkt auf die Release-Assets bei
+          [--workdir DIR] [--only IDS]  GitHub; mit --apk-url werden die APKs nach PFAD/apk/
+          [--skip-missing]              kopiert. Ohne --private bleibt der Katalog unsigniert.
 
 Den privaten Schlüssel NIE ins Projektverzeichnis oder ein Repository legen.
 Benötigt: pip install cryptography
@@ -281,14 +283,33 @@ def load_targets(path=None):
 
 
 def expected_signer(target, appstore_signer):
-    """Erwarteter Signierer eines Ziels: Store-Zertifikat oder der im Ziel hinterlegte Pin."""
+    """Erwarteter Signierer: Store-Zertifikat, `None` (unbekannt) oder der Pin des Ziels.
+
+    Ohne Store-Fingerabdruck bleibt `None`: Der Lauf prüft dann nur, dass alle Suite-Ziele
+    untereinander denselben Signierer tragen (`check_suite_signer`). Die Gleichheit mit dem
+    App-Store-Zertifikat erzwingt die App selbst beim Installieren.
+    """
     if target["signer"] == "appstore":
-        expected = normalize_hex(appstore_signer)
-        if not expected:
-            die(f'{target["repository"]}: --appstore-signer (oder APPSTORE_SIGNER_SHA256) fehlt – '
-                "ohne den Store-Fingerabdruck lässt sich die Suite-Signatur nicht prüfen")
-        return expected
+        return normalize_hex(appstore_signer)
     return normalize_hex(target["signer"])
+
+
+def check_suite_signer(gebaut, appstore_signer):
+    """Alle Suite-Ziele müssen denselben Signierer tragen – und mit Fingerabdruck genau diesen."""
+    signierer = {entry["signerSha256"] for target, entry in gebaut if target["signer"] == "appstore"}
+    if not signierer:
+        return
+    if len(signierer) > 1:
+        die("Suite-Apps sind unterschiedlich signiert (" + ", ".join(sorted(signierer)) +
+            ") – der Store würde sie beim Installieren ablehnen")
+    erwartet = normalize_hex(appstore_signer)
+    if erwartet is None:
+        print(f"Hinweis: APPSTORE_SIGNER_SHA256 fehlt – Suite-Signierer nur untereinander "
+              f"verglichen ({signierer.pop()}); den Abgleich mit dem Store macht die App beim "
+              f"Installieren.", file=sys.stderr)
+        return
+    if erwartet not in signierer:
+        die(f"Suite-Signierer {signierer.pop()} weicht vom App Store ({erwartet}) ab")
 
 
 def gh(*args):
@@ -344,21 +365,26 @@ def pick_apk(directory):
 
 
 def fetch_release_apk(target, dest):
-    """Neueste veröffentlichte Release-APK samt Release-Text (Entwürfe sind nicht abrufbar)."""
+    """Neueste veröffentlichte Release-APK samt Release-Text und öffentlicher Download-URL."""
     repo = target["repository"]
     releases = json.loads(gh("release", "list", "--repo", repo, "--limit", "20",
                              "--json", "tagName,isDraft") or "[]")
     published = [release for release in releases if not release.get("isDraft")]
     if not published:
-        return None, ""
+        return None, "", None
     tag = published[0]["tagName"]
     os.makedirs(dest, exist_ok=True)
     gh("release", "download", tag, "--repo", repo, "--pattern", "*.apk", "--dir", dest, "--clobber")
+    apk = pick_apk(dest)
+    if not apk:
+        return None, "", None
+    # Ohne eigenes Hosting zeigt der Katalogeintrag auf genau dieses Release-Asset.
+    url = f"https://github.com/{repo}/releases/download/{tag}/{os.path.basename(apk)}"
     try:
         notes = json.loads(gh("release", "view", tag, "--repo", repo, "--json", "body")).get("body") or ""
     except SystemExit:
         notes = ""
-    return pick_apk(dest), notes
+    return apk, notes, url
 
 
 def fetch_artifact_apk(target, dest):
@@ -369,27 +395,36 @@ def fetch_artifact_apk(target, dest):
                          "--limit", "10", "--json", "databaseId,conclusion") or "[]")
     successful = [run for run in runs if run.get("conclusion") == "success"]
     if not successful:
-        return None, ""
+        return None, "", None
     os.makedirs(dest, exist_ok=True)
     gh("run", "download", str(successful[0]["databaseId"]), "--repo", repo,
        "--name", target.get("artifact") or DEFAULT_ARTIFACT, "--dir", dest)
-    return pick_apk(dest), ""
+    # Artefakte haben keine öffentliche URL – hier hilft nur --apk-url mit eigenem Hosting.
+    return pick_apk(dest), "", None
 
 
-def build_entry(target, apk_path, apk_url, appstore_signer, metadata=None, changelog=""):
-    """Katalogeintrag eines Ziels – mit Signatur-Policy: fremder Schlüssel ⇒ Abbruch."""
+def build_entry(target, apk_path, apk_url, appstore_signer, metadata=None, changelog="",
+                download_url=None):
+    """Katalogeintrag eines Ziels – fremder Signierer bricht ab, wenn er bekannt ist."""
     info = metadata or apk_metadata(apk_path)
     if info["packageName"] != target["packageName"]:
         die(f'{target["repository"]}: APK ist {info["packageName"]}, erwartet {target["packageName"]}')
     if info["versionCode"] <= 0:
         die(f'{target["repository"]}: versionCode fehlt in der APK')
     expected = expected_signer(target, appstore_signer)
-    if info["signerSha256"] != expected:
+    if expected is not None and info["signerSha256"] != expected:
         die(f'{target["repository"]}: Signierer {info["signerSha256"]} weicht von {expected} ab – '
             "die App würde als fremde Signatur abgelehnt (Suite = App-Store-Schlüssel, Vigil = Release-Pin)")
     with open(apk_path, "rb") as f:
         content = f.read()
     file_name = f'{target["id"]}-{info["versionCode"]}.apk'
+    if apk_url:
+        url = f"{apk_url.rstrip('/')}/{file_name}"
+    elif download_url:
+        url = download_url
+    else:
+        die(f'{target["repository"]}: ohne --apk-url braucht dieses Ziel eine veröffentlichte '
+            "Release-APK (Workflow-Artefakte haben keine öffentliche Adresse)")
     entry = {
         "id": target["id"],
         "displayName": target["displayName"],
@@ -400,10 +435,10 @@ def build_entry(target, apk_path, apk_url, appstore_signer, metadata=None, chang
         "sizeBytes": len(content),
         "sha256": hashlib.sha256(content).hexdigest(),
         "signerSha256": info["signerSha256"],
-        "downloadUrl": f"{apk_url.rstrip('/')}/{file_name}",
+        "downloadUrl": url,
         "changelog": (changelog or "")[:20000],
     }
-    return entry, file_name
+    return entry, (file_name if apk_url else None)
 
 
 def cmd_sync(args):
@@ -415,39 +450,53 @@ def cmd_sync(args):
         if unknown:
             die(f"unbekannte Ziele: {', '.join(sorted(unknown))}")
         targets = [target for target in targets if target["id"] in wanted]
-    if not args.apk_url.lower().startswith("https://"):
+    if args.apk_url and not args.apk_url.lower().startswith("https://"):
         die("--apk-url muss https:// verwenden (die App lädt nur von dort)")
 
     catalog_path = os.path.abspath(args.catalog)
     out_dir = os.path.dirname(catalog_path)
     apk_dir = os.path.join(out_dir, "apk")
-    os.makedirs(apk_dir, exist_ok=True)
+    os.makedirs(apk_dir if args.apk_url else out_dir, exist_ok=True)
     work_dir = args.workdir or tempfile.mkdtemp(prefix="katalog-")
 
-    entries = []
+    gebaut = []
     for target in targets:
         dest = os.path.join(work_dir, target["id"])
         if target["source"] == "release":
-            apk, notes = fetch_release_apk(target, dest)
+            apk, notes, download_url = fetch_release_apk(target, dest)
         else:
-            apk, notes = fetch_artifact_apk(target, dest)
+            apk, notes, download_url = fetch_artifact_apk(target, dest)
         if not apk:
-            die(f'{target["repository"]}: keine veröffentlichte Release-APK und kein erfolgreiches '
-                f'"{target.get("workflow") or DEFAULT_WORKFLOW}"-Artefakt gefunden')
-        entry, file_name = build_entry(target, apk, args.apk_url, appstore_signer, changelog=notes)
-        shutil.copyfile(apk, os.path.join(apk_dir, file_name))
-        entries.append(entry)
+            meldung = (f'{target["repository"]}: keine veröffentlichte Release-APK und kein '
+                       f'"{target.get("workflow") or DEFAULT_WORKFLOW}"-Artefakt gefunden')
+            if not args.skip_missing:
+                die(meldung + " (mit --skip-missing überspringen)")
+            print(f"::warning::{target['id']} übersprungen: {meldung}", file=sys.stderr)
+            continue
+        entry, file_name = build_entry(target, apk, args.apk_url, appstore_signer,
+                                       changelog=notes, download_url=download_url)
+        if file_name:
+            shutil.copyfile(apk, os.path.join(apk_dir, file_name))
+        gebaut.append((target, entry))
         print(f'{target["id"]}: {entry["versionName"]} (versionCode {entry["versionCode"]}) '
               f'-> {entry["downloadUrl"]}', file=sys.stderr)
 
+    check_suite_signer(gebaut, appstore_signer)
+    entries = [entry for _, entry in gebaut]
     catalog = {"formatVersion": FORMAT_VERSION, "timestamp": int(time.time()), "apps": entries}
     validate(catalog)
     with open(catalog_path, "wb") as f:
         f.write((json.dumps(catalog, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
-    print(f"Katalog geschrieben: {catalog_path} ({len(entries)} Apps, APKs in {apk_dir})")
+    ziel = f", APKs in {apk_dir}" if args.apk_url else ""
+    print(f"Katalog geschrieben: {catalog_path} ({len(entries)} Apps{ziel})")
+    if not entries:
+        print("Hinweis: kein Ziel hatte eine abrufbare APK – der Katalog ist leer.", file=sys.stderr)
     if args.private:
         write_signature(catalog_path, args.private)
         print(f"Signiert: {catalog_path}.sig")
+    else:
+        print("Hinweis: ohne --private bleibt der Katalog unsigniert (Probelauf, für Geräte "
+              "unbrauchbar).", file=sys.stderr)
 
 
 def main():
@@ -461,9 +510,10 @@ def main():
     p = sub.add_parser("entry"); p.add_argument("apk"); p.add_argument("--id", required=True)
     p.add_argument("--url", required=True); p.add_argument("--name"); p.set_defaults(fn=cmd_entry)
     p = sub.add_parser("sync"); p.add_argument("--catalog", required=True)
-    p.add_argument("--apk-url", required=True); p.add_argument("--private")
+    p.add_argument("--apk-url"); p.add_argument("--private")
     p.add_argument("--appstore-signer"); p.add_argument("--targets", default=TARGETS_FILE)
-    p.add_argument("--workdir"); p.add_argument("--only"); p.set_defaults(fn=cmd_sync)
+    p.add_argument("--workdir"); p.add_argument("--only")
+    p.add_argument("--skip-missing", action="store_true"); p.set_defaults(fn=cmd_sync)
     args = parser.parse_args()
     args.fn(args)
 
