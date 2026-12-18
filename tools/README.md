@@ -18,7 +18,8 @@ Suite-Apps müssen deshalb mit dem Store-Schlüssel signiert sein; `tools/suite-
 legt dafür denselben Keystore in alle Suite-Repos und schreibt den Fingerabdruck als Secret
 `APPSTORE_SIGNER_SHA256` dazu. Damit vergleicht der Release-Workflow jeder App ihre fertige Signatur
 mit dem Store-Schlüssel (Abweichung bricht den Release ab), und der Katalog-Bau nutzt denselben
-Wert für `--appstore-signer`. Die App prüft es beim Installieren ein drittes Mal. Vigil ist die
+Wert für `--appstore-signer`. Die App prüft es beim Installieren ein drittes Mal – und zwar auch
+dann, wenn beim Katalog-Bau kein Store-Fingerabdruck vorlag. Vigil ist die
 einzige Ausnahme und bleibt auf seinem eigenen Schlüssel. Ändert sich ein Pin, ist das ein
 Store-Update – keine Serverentscheidung.
 
@@ -95,42 +96,55 @@ https://server.example/appstore/catalog.json.sig
 ## 5. Katalog aus den Installationszielen bauen
 
 Statt jede APK einzeln zu signieren (Schritte 3 und 4), holt `sync` die neuesten APKs direkt aus den
-Repos, prüft Paketname, Version und **Signierer gegen die Policy** und schreibt Katalog plus APKs:
+Repos, prüft Paketname, Version und Signierer und schreibt den Katalog. Ohne eigene Angaben zeigt
+jeder Eintrag auf das **Release-Asset bei GitHub** – es braucht also weder eigenen Speicherplatz noch
+zusätzliche Secrets:
 
 ```sh
-export APPSTORE_SIGNER_SHA256=<SHA-256 des Store-Release-Zertifikats, 64 Hex>
-./tools/catalog_tool.py sync --catalog katalog/catalog.json \
-    --apk-url https://server.example/appstore/apk \
-    --private ~/geheim/appstore-catalog.pem
+./tools/catalog_tool.py sync --catalog katalog/catalog.json --private ~/geheim/appstore-catalog.pem
 ```
 
-Voraussetzungen: `gh` (angemeldet, lesend auf den Ziel-Repos), `aapt`/`aapt2` und `apksigner` aus
-den Android build-tools im `PATH`.
+Voraussetzungen: `gh` (angemeldet – ohne `SUITE_TOKEN` genügt das Token des Repos, solange die Ziele
+öffentlich sind), `aapt`/`aapt2` und `apksigner` aus den Android build-tools im `PATH`.
+
+Optionen (jede einzeln, keine ist Pflicht):
+
+- `--private PEM` signiert den Katalog. Ohne den Schlüssel bleibt er unsigniert; das ist ein
+  Probelauf, für Geräte unbrauchbar.
+- `--appstore-signer HEX` prüft die Suite-Apps gegen das Store-Zertifikat. Fehlt der Wert, prüft
+  der Bau nur, dass **alle Suite-Apps denselben Signierer tragen**; den Abgleich mit dem Store
+  macht die App beim Installieren. `APPSTORE_SIGNER_SHA256` aus der Umgebung wirkt genauso.
+- `--apk-url https://…/apk` kopiert die APKs nach `katalog/apk/` und lässt die Einträge dorthin
+  zeigen (eigenes Hosting). Ohne diese Angabe müssen die Ziele `source: "release"` haben, weil nur
+  Release-Assets eine öffentliche Adresse haben.
+- `--skip-missing` überspringt Ziele ohne abrufbare APK mit einer Warnung, statt abzubrechen.
+  Ohne die Option bricht der Lauf ab – lieber kein Katalog als ein Katalog mit stillen Lücken.
+- `--only galerie,vigil` baut nur einzelne Ziele (zum Ausprobieren).
+
+Weitere Regeln:
 
 - Quelle je Ziel ist `source` in `tools/installziele.json`: `release` lädt die neueste
   **veröffentlichte** Release-APK (Entwürfe sind nicht abrufbar) samt Release-Text als Changelog,
-  `artifact` das `apk-release`-Artefakt des jüngsten erfolgreichen `release.yml`.
-- Ein Ziel ohne Release und ohne erfolgreiches Artefakt bricht den Lauf ab – lieber kein Katalog
-  als ein Katalog mit Lücken.
+  `artifact` das `apk-release`-Artefakt des jüngsten erfolgreichen `release.yml` (nur mit
+  `--apk-url` sinnvoll).
 - Weicht der Signierer einer APK vom erwarteten ab, endet der Lauf mit Fehler. Genau das hält die
-  Suite auf einem Schlüssel.
-- Ergebnis: `katalog/catalog.json`, `katalog/catalog.json.sig` (mit `--private`) und
-  `katalog/apk/<id>-<versionCode>.apk`. Diese drei Dinge gehören unter die in der App eingetragene
-  Server-Adresse: Katalog und Signatur direkt darunter, die APKs in `apk/`.
-- `--only galerie,vigil` baut nur einzelne Ziele (zum Ausprobieren).
+  Suite auf einem Schlüssel. Bei Vigil gilt der Pin aus `installziele.json`.
+- Ergebnis: `katalog/catalog.json`, mit `--private` zusätzlich `katalog/catalog.json.sig` und mit
+  `--apk-url` die APKs unter `katalog/apk/`. Katalog und Signatur gehören unter die in der App
+  eingetragene Server-Adresse (`<server>/catalog.json`, `<server>/catalog.json.sig`).
 
 Automatisierung: `.github/workflows/katalog.yml` baut den Katalog täglich und gibt ihn als Artefakt
-aus. Benötigt die Secrets `SUITE_TOKEN` (lesend auf den Ziel-Repos), `APPSTORE_SIGNER_SHA256`,
-`APPSTORE_CATALOG_PRIVATE_KEY` (PEM-Inhalt des Katalog-Schlüssels) und `APPSTORE_CATALOG_PUBKEY`
-(der bereits vorhandene öffentliche Schlüssel des Release-Builds) sowie die Variable
-`APPSTORE_APK_URL`. Nach dem Signieren prüft der Workflow den Katalog mit
-`catalog_tool.py verify` gegen `APPSTORE_CATALOG_PUBKEY` – also gegen genau den Schlüssel, der in
-der App steckt; stimmt er nicht, verwirft jedes Gerät den Katalog. Das Veröffentlichen auf dem
-Server bleibt ein bewusster Schritt von Hand.
+aus. Der Lauf braucht **keine** Pflichtangaben; alles Optionale wird als Warnung gemeldet:
+`SUITE_TOKEN` (lesend auf den Ziel-Repos; sonst das Token des Repos), `APPSTORE_SIGNER_SHA256`
+(setzt `tools/suite-release-secrets.sh`), `APPSTORE_CATALOG_PRIVATE_KEY` (PEM des Katalog-Schlüssels)
+und `APPSTORE_CATALOG_PUBKEY` (der bereits vorhandene öffentliche Schlüssel des Release-Builds) sowie
+die Variable `APPSTORE_APK_URL`. Nach dem Signieren prüft der Workflow den Katalog mit
+`catalog_tool.py verify` gegen `APPSTORE_CATALOG_PUBKEY` – also gegen genau den Schlüssel, der in der
+App steckt. Das Veröffentlichen auf dem Server bleibt ein bewusster Schritt von Hand.
 
 Tests des Werkzeugs: `python3 -m unittest discover -s tools -p 'test_*.py'`. Sie prüfen unter
 anderem, dass `tools/installziele.json`, `InstallTargets.kt` und das `<queries>`-Manifest dieselben
-Ziele und denselben Vigil-Pin nennen.
+Ziele und denselben Vigil-Pin nennen, und dass ein Lauf ohne Secrets funktioniert.
 
 ## 6. Auto-Update in der App
 

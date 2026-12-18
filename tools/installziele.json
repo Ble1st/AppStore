@@ -7,7 +7,7 @@
       "packageName": "de.ble1st.betrachter",
       "repository": "ble1st-labs/Betrachter",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },
@@ -17,7 +17,7 @@
       "packageName": "de.ble1st.dateimanager",
       "repository": "ble1st-labs/Dateimanager",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },
@@ -27,7 +27,7 @@
       "packageName": "de.ble1st.galerie",
       "repository": "ble1st-labs/Galerie",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },
@@ -37,7 +37,7 @@
       "packageName": "de.ble1st.kalender",
       "repository": "ble1st-labs/Kalender",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },
@@ -47,7 +47,7 @@
       "packageName": "de.ble1st.nachrichten",
       "repository": "ble1st-labs/Nachrichten",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },
@@ -57,7 +57,7 @@
       "packageName": "de.ble1st.netzwerkzeug",
       "repository": "ble1st-labs/Netzwerkzeug",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },
@@ -67,7 +67,7 @@
       "packageName": "de.ble1st.telefon",
       "repository": "ble1st-labs/Telefon",
       "signer": "appstore",
-      "source": "artifact",
+      "source": "release",
       "workflow": "release.yml",
       "artifact": "apk-release"
     },

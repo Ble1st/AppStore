@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   katalog:
-    name: Signierten Katalog aus den Installationszielen bauen
+    name: Katalog aus den Installationszielen bauen
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -26,39 +26,46 @@ jobs:
           sudo apt-get install -y --no-install-recommends aapt apksigner python3-pip
           python3 -m pip install --quiet cryptography
 
-      - name: Pflichtangaben pruefen
+      # Fehlende Angaben sind kein Abbruch: der Lauf funktioniert ohne sie, nur mit weniger
+      # Prüfungen. Sichtbar sind sie als Warnung im Lauf.
+      - name: Angaben pruefen
         env:
           SUITE_TOKEN: ${{ secrets.SUITE_TOKEN }}
           APPSTORE_SIGNER_SHA256: ${{ secrets.APPSTORE_SIGNER_SHA256 }}
-          APPSTORE_CATALOG_PRIVATE_KEY: ${{ secrets.APPSTORE_CATALOG_PRIVATE_KEY }}
           APPSTORE_CATALOG_PUBKEY: ${{ secrets.APPSTORE_CATALOG_PUBKEY }}
+          APPSTORE_CATALOG_PRIVATE_KEY: ${{ secrets.APPSTORE_CATALOG_PRIVATE_KEY }}
           APPSTORE_APK_URL: ${{ vars.APPSTORE_APK_URL }}
         run: |
-          fehlt=""
-          [ -n "$SUITE_TOKEN" ] || fehlt="$fehlt SUITE_TOKEN"
-          [ -n "$APPSTORE_SIGNER_SHA256" ] || fehlt="$fehlt APPSTORE_SIGNER_SHA256"
-          [ -n "$APPSTORE_CATALOG_PRIVATE_KEY" ] || fehlt="$fehlt APPSTORE_CATALOG_PRIVATE_KEY"
-          [ -n "$APPSTORE_CATALOG_PUBKEY" ] || fehlt="$fehlt APPSTORE_CATALOG_PUBKEY"
-          [ -n "$APPSTORE_APK_URL" ] || fehlt="$fehlt APPSTORE_APK_URL"
-          if [ -n "$fehlt" ]; then
-            echo "Fehlt:$fehlt – siehe tools/README.md, Abschnitt 5." >&2
-            exit 1
-          fi
+          set -uo pipefail
+          [ -n "$SUITE_TOKEN" ] || echo "::warning::SUITE_TOKEN fehlt - es wird das Token dieses Repos benutzt (reicht fuer oeffentliche Repos)."
+          [ -n "$APPSTORE_SIGNER_SHA256" ] || echo "::warning::APPSTORE_SIGNER_SHA256 fehlt - Suite-Signierer werden nur untereinander verglichen; den Abgleich mit dem Store macht die App beim Installieren."
+          [ -n "$APPSTORE_CATALOG_PUBKEY" ] || echo "::warning::APPSTORE_CATALOG_PUBKEY fehlt - die Katalog-Signatur kann nicht geprueft werden."
+          [ -n "$APPSTORE_CATALOG_PRIVATE_KEY" ] || echo "::warning::APPSTORE_CATALOG_PRIVATE_KEY fehlt - der Katalog bleibt unsigniert (Probelauf, fuer Geraete unbrauchbar)."
+          [ -n "$APPSTORE_APK_URL" ] || echo "::warning::APPSTORE_APK_URL fehlt - die Eintraege zeigen direkt auf die Release-Assets bei GitHub."
 
-      - name: Katalog bauen und signieren
+      - name: Katalog bauen
         env:
-          GH_TOKEN: ${{ secrets.SUITE_TOKEN }}
+          GH_TOKEN: ${{ secrets.SUITE_TOKEN || github.token }}
           APPSTORE_SIGNER_SHA256: ${{ secrets.APPSTORE_SIGNER_SHA256 }}
           APPSTORE_CATALOG_PRIVATE_KEY: ${{ secrets.APPSTORE_CATALOG_PRIVATE_KEY }}
           APPSTORE_APK_URL: ${{ vars.APPSTORE_APK_URL }}
         run: |
           set -euo pipefail
-          umask 077
-          SCHLUESSEL="$RUNNER_TEMP/katalog-signierschluessel.pem"
-          printf '%s\n' "$APPSTORE_CATALOG_PRIVATE_KEY" > "$SCHLUESSEL"
-          trap 'rm -f "$SCHLUESSEL"' EXIT
-          ./tools/catalog_tool.py sync --catalog katalog/catalog.json \
-            --apk-url "$APPSTORE_APK_URL" --private "$SCHLUESSEL"
+          ARGS=(--catalog katalog/catalog.json --skip-missing)
+          if [ -n "$APPSTORE_SIGNER_SHA256" ]; then
+            ARGS+=(--appstore-signer "$APPSTORE_SIGNER_SHA256")
+          fi
+          if [ -n "$APPSTORE_APK_URL" ]; then
+            ARGS+=(--apk-url "$APPSTORE_APK_URL")
+          fi
+          if [ -n "$APPSTORE_CATALOG_PRIVATE_KEY" ]; then
+            umask 077
+            SCHLUESSEL="$RUNNER_TEMP/katalog-signierschluessel.pem"
+            printf '%s\n' "$APPSTORE_CATALOG_PRIVATE_KEY" > "$SCHLUESSEL"
+            trap 'rm -f "$SCHLUESSEL"' EXIT
+            ARGS+=(--private "$SCHLUESSEL")
+          fi
+          ./tools/catalog_tool.py sync "${ARGS[@]}"
 
       # Gegen genau den Schluessel pruefen, der in der App steckt: Stimmt die Signatur hier nicht,
       # wuerde jedes Geraet den Katalog verwerfen.
@@ -67,6 +74,14 @@ jobs:
           APPSTORE_CATALOG_PUBKEY: ${{ secrets.APPSTORE_CATALOG_PUBKEY }}
         run: |
           set -euo pipefail
+          if [ ! -f katalog/catalog.json.sig ]; then
+            echo "::warning::Kein Signierschluessel hinterlegt - Signatur nicht pruefbar (Probelauf)."
+            exit 0
+          fi
+          [ -n "$APPSTORE_CATALOG_PUBKEY" ] || {
+            echo "::error::APPSTORE_CATALOG_PUBKEY fehlt - die Signatur kann nicht geprueft werden." >&2
+            exit 1
+          }
           ./tools/catalog_tool.py verify --pubkey "$APPSTORE_CATALOG_PUBKEY" katalog/catalog.json
 
       - name: Ergebnis sichern
