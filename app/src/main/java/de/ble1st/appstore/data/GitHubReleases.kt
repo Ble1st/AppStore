@@ -37,11 +37,12 @@ object GitHubReleases {
     fun versionFromTag(tag: String): String = tag.trim().removePrefix("v")
 
     /**
-     * [expectedSigner] ist der laut Policy erwartete Fingerabdruck; fehlt er, wird abgelehnt.
-     * Ohne passende Erwartung ließe sich die Signatur der APK nicht prüfen.
+     * [appStoreSignerSha256] ist der Fingerabdruck dieses Stores; den erwarteten Signierer des
+     * Ziels leitet [InstallTargetPolicy] daraus ab (Vigil behält seinen Pin). Fehlt er, wird
+     * abgelehnt: ohne Erwartung ließe sich die Signatur der APK nicht prüfen.
      */
-    fun parse(target: InstallTarget, expectedSigner: String?, json: String): ReleaseLookup {
-        val signer = InstallTargetPolicy.normalizeSha256(expectedSigner)
+    fun parse(target: InstallTarget, appStoreSignerSha256: String?, json: String): ReleaseLookup {
+        val signer = InstallTargetPolicy.expectedSigner(target, appStoreSignerSha256)
             ?: return ReleaseLookup(null, "kein erwarteter Signierer (Store-Zertifikat unbekannt)")
         val root = try {
             JSONObject(json)

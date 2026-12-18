@@ -30,7 +30,6 @@ class ReleaseCatalogSource(
         var unerreichbar = 0
 
         for (target in targets) {
-            val signer = InstallTargetPolicy.expectedSigner(target, appStoreSignerSha256)
             val json = try {
                 String(fetch(GitHubReleases.apiUrl(target.repository)), Charsets.UTF_8)
             } catch (e: CatalogException) {
@@ -39,7 +38,7 @@ class ReleaseCatalogSource(
                 unerreichbar++
                 continue
             }
-            val lookup = GitHubReleases.parse(target, signer, json)
+            val lookup = GitHubReleases.parse(target, appStoreSignerSha256, json)
             val entry = lookup.entry
             if (entry == null) {
                 skipped[target.packageName] = lookup.reason

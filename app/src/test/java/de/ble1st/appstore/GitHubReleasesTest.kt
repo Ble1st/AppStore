@@ -61,6 +61,7 @@ class GitHubReleasesTest {
     fun `Vigil bekommt seinen Pin statt des Store-Zertifikats`() {
         val lookup = GitHubReleases.parse(vigil, appStoreSigner, json())
         assertEquals(InstallTargets.VIGIL_SIGNER_SHA256, lookup.entry?.signerSha256)
+        assertFalse(lookup.entry!!.signerSha256 == appStoreSigner)
         assertNull(InstallTargetPolicy.rejectionFor(lookup.entry!!, appStoreSigner))
     }
 
