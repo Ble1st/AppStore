@@ -21,7 +21,9 @@ data class ReleaseLookup(val entry: CatalogEntry?, val reason: String = "") {
  * - `signerSha256` stammt **nicht** aus der Antwort, sondern aus der Policy
  *   ([InstallTargetPolicy]): erwartet wird das Zertifikat dieses Stores bzw. Vigils Pin. Der
  *   Installer prüft danach, ob die APK wirklich so signiert ist.
- * - `downloadUrl` muss https sein, und es muss genau ein `.apk`-Asset geben.
+ * - `downloadUrl` muss https sein, und es muss genau ein `.apk`-Asset geben. Trägt ein Release
+ *   noch das alte `app-release.apk` **neben** dem neuen `<app>-<version>.apk`, entscheidet der
+ *   Namensanfang der App ([InstallTarget.id]) – sonst gäbe es keinen eindeutigen Download.
  * - Entwürfe (`draft`) und Vorabversionen (`prerelease`) werden abgelehnt: Entwürfe sind nicht
  *   abrufbar und Vorabversionen nicht für alle gedacht.
  */
@@ -57,7 +59,7 @@ object GitHubReleases {
         val versionName = versionFromTag(tag).take(200)
         if (versionName.isEmpty()) return ReleaseLookup(null, "Tag ohne Versionsangabe")
 
-        val asset = apkAssets(root.optJSONArray("assets"))
+        val asset = apkAssets(target, root.optJSONArray("assets"))
             ?: return ReleaseLookup(null, "kein eindeutiges .apk-Asset im Release")
         val digest = asset.optString("digest").trim()
         if (!digest.startsWith("sha256:", ignoreCase = true)) {
@@ -102,11 +104,17 @@ object GitHubReleases {
     fun versionCodeFrom(body: String): Long =
         VERSION_CODE.find(body)?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0 } ?: 0L
 
-    private fun apkAssets(assets: JSONArray?): JSONObject? {
+    /**
+     * Genau ein `.apk`-Asset. Liegt neben dem neuen `<app>-<version>.apk` noch ein altes
+     * `app-release.apk` im selben Release, gewinnt das Asset mit dem Namensanfang der App;
+     * passen mehrere oder keines, gibt es keinen Eintrag.
+     */
+    private fun apkAssets(target: InstallTarget, assets: JSONArray?): JSONObject? {
         if (assets == null) return null
         val apks = (0 until assets.length())
             .mapNotNull { assets.opt(it) as? JSONObject }
             .filter { it.optString("name").endsWith(".apk", ignoreCase = true) && !it.optBoolean("external", false) }
-        return apks.singleOrNull()
+        apks.singleOrNull()?.let { return it }
+        return apks.filter { it.optString("name").startsWith("${target.id}-", ignoreCase = true) }.singleOrNull()
     }
 }
