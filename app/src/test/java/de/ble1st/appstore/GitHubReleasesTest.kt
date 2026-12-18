@@ -22,6 +22,8 @@ private object ReleaseFixtures {
         ?: error("Galerie fehlt in InstallTargets")
     val vigil = InstallTargets.forPackage("de.ble1st.vigil")
         ?: error("Vigil fehlt in InstallTargets")
+    val netzwerkzeug = InstallTargets.forPackage("de.ble1st.netzwerkzeug")
+        ?: error("Netzwerkzeug fehlt in InstallTargets")
 
     fun asset(
         name: String = "app-release.apk",
@@ -50,6 +52,7 @@ private object ReleaseFixtures {
 class GitHubReleasesTest {
     private val galerie = ReleaseFixtures.galerie
     private val vigil = ReleaseFixtures.vigil
+    private val netzwerkzeug = ReleaseFixtures.netzwerkzeug
     private val appStoreSigner = ReleaseFixtures.STORE_SIGNER
 
     @Test
@@ -91,6 +94,24 @@ class GitHubReleasesTest {
             "https://github.com/ble1st-labs/Galerie/releases/download/v0.1/galerie-0.1.apk",
             entry.downloadUrl,
         )
+    }
+
+    @Test
+    fun `altes app-release.apk neben dem neuen Namen wird ignoriert`() {
+        val basis = "https://github.com/ble1st-labs/Netzwerkzeug/releases/download/v0.1/"
+        val release = ReleaseFixtures.json(
+            assets = listOf(
+                ReleaseFixtures.asset(
+                    name = "app-release.apk",
+                    digest = "sha256:" + "11".repeat(32),
+                    url = basis + "app-release.apk",
+                ),
+                ReleaseFixtures.asset(name = "netzwerkzeug-0.1.apk", url = basis + "netzwerkzeug-0.1.apk"),
+            ),
+        )
+        val entry = GitHubReleases.parse(netzwerkzeug, appStoreSigner, release).entry ?: error("kein Eintrag")
+        assertEquals("ef".repeat(32), entry.sha256)
+        assertTrue(entry.downloadUrl.endsWith("netzwerkzeug-0.1.apk"))
     }
 
     @Test
