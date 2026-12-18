@@ -62,12 +62,8 @@ class InstallTargetPolicyTest {
     }
 
     @Test
-    fun `Vigil mit Store-Signatur wird abgelehnt`() {
+    fun `Vigil wird mit jeder anderen Signatur abgelehnt`() {
         assertEquals(SignerRejection.FOREIGN_SIGNER, verdict(VIGIL, APPSTORE_SIGNER))
-    }
-
-    @Test
-    fun `Vigil mit fremder Signatur wird abgelehnt`() {
         assertEquals(SignerRejection.FOREIGN_SIGNER, verdict(VIGIL, OTHER_SIGNER))
     }
 
