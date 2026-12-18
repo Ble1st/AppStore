@@ -76,12 +76,20 @@ jobs:
           fi
 
       - name: Mapping und Checksummen bereitstellen
+        env:
+          APP_NAME: appstore
         run: |
+          set -euo pipefail
           cd app/build/outputs/apk/release
+          VERSION=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' "$GITHUB_WORKSPACE/app/build.gradle.kts" | head -1)
+          [ -n "$VERSION" ] || { echo "versionName nicht lesbar" >&2; exit 1; }
+          # Sprechender Name statt app-release.apk: so heisst das Asset im Release wie die App.
+          APK=$(ls *.apk | head -1)
+          mv "$APK" "$APP_NAME-$VERSION.apk"
           sha256sum -- *.apk > SHA256SUMS
           cat SHA256SUMS
           MAP="../../../mapping/release/mapping.txt"
-          [ -f "$MAP" ] && cp "$MAP" . || echo "kein Mapping (Minimierung deaktiviert)"
+          if [ -f "$MAP" ]; then cp "$MAP" .; else echo "kein Mapping (Minimierung deaktiviert)"; fi
 
       - uses: actions/upload-artifact@v4
         with:

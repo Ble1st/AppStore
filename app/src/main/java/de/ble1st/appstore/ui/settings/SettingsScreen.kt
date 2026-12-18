@@ -73,6 +73,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit, onOpenLizen
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
+            Text(stringResource(R.string.settings_server_releases_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = viewModel::save, enabled = state.urlValid) {
                 Text(stringResource(if (state.saved) R.string.settings_saved else R.string.action_save))
             }
