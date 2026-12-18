@@ -5,6 +5,9 @@ on:
   push:
     tags: ["v*"]
 
+permissions:
+  contents: write
+
 jobs:
   release:
     name: Signierter Release-Build
@@ -52,6 +55,26 @@ jobs:
             "$APKSIGNER" verify --print-certs "$APK" | head -2
           done
 
+      # Ein Release ohne eingebauten Katalog-Schluessel kann keinen Katalog anzeigen. Der Build
+      # verlangt den Schluessel schon beim Konfigurieren (verifyReleaseSigning); hier wird belegt,
+      # dass genau der erwartete Wert im APK gelandet ist.
+      - name: Katalog-Schluessel im APK pruefen
+        env:
+          APPSTORE_CATALOG_PUBKEY: ${{ secrets.APPSTORE_CATALOG_PUBKEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$APPSTORE_CATALOG_PUBKEY" ] || {
+            echo "::error::APPSTORE_CATALOG_PUBKEY fehlt - ein Release ohne Katalog-Schluessel ist nutzlos." >&2
+            exit 1
+          }
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          if unzip -p "$APK" 'classes*.dex' | grep -aqF -- "$APPSTORE_CATALOG_PUBKEY"; then
+            echo "Katalog-Schluessel ist im APK eingebaut."
+          else
+            echo "::error::Der erwartete Katalog-Schluessel steht nicht im APK - die App wuerde jeden Katalog verwerfen." >&2
+            exit 1
+          fi
+
       - name: Mapping und Checksummen bereitstellen
         run: |
           cd app/build/outputs/apk/release
@@ -74,3 +97,26 @@ jobs:
           path: app/build/outputs/apk/release/mapping.txt
           if-no-files-found: warn
           retention-days: 90
+
+      # Ohne diesen Schritt blieb vom Release nur ein Artefakt, das nach 90 Tagen verschwindet.
+      - name: GitHub-Release veroeffentlichen
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)
+          CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          [ -n "$VERSION" ] || { echo "versionName nicht lesbar" >&2; exit 1; }
+          [ -n "${TAG:-}" ] || TAG="v$VERSION"
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          SUMS=app/build/outputs/apk/release/SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" "$SUMS" --clobber
+          else
+            gh release create "$TAG" "$APK" "$SUMS" \
+              --target "$GITHUB_SHA" \
+              --title "App Store $VERSION" \
+              --notes "Signierter Release-Build aus der CI: Version $VERSION (versionCode $CODE), Commit $GITHUB_SHA."
+          fi
+          echo "Release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
