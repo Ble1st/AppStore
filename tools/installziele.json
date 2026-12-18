@@ -1,0 +1,83 @@
+{
+  "formatVersion": 1,
+  "targets": [
+    {
+      "id": "betrachter",
+      "displayName": "Betrachter",
+      "packageName": "de.ble1st.betrachter",
+      "repository": "ble1st-labs/Betrachter",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "dateimanager",
+      "displayName": "Dateimanager",
+      "packageName": "de.ble1st.dateimanager",
+      "repository": "ble1st-labs/Dateimanager",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "galerie",
+      "displayName": "Galerie",
+      "packageName": "de.ble1st.galerie",
+      "repository": "ble1st-labs/Galerie",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "kalender",
+      "displayName": "Kalender",
+      "packageName": "de.ble1st.kalender",
+      "repository": "ble1st-labs/Kalender",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "nachrichten",
+      "displayName": "Nachrichten",
+      "packageName": "de.ble1st.nachrichten",
+      "repository": "ble1st-labs/Nachrichten",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "netzwerkzeug",
+      "displayName": "Netzwerkzeug",
+      "packageName": "de.ble1st.netzwerkzeug",
+      "repository": "ble1st-labs/Netzwerkzeug",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "telefon",
+      "displayName": "Telefon",
+      "packageName": "de.ble1st.telefon",
+      "repository": "ble1st-labs/Telefon",
+      "signer": "appstore",
+      "source": "artifact",
+      "workflow": "release.yml",
+      "artifact": "apk-release"
+    },
+    {
+      "id": "vigil",
+      "displayName": "Vigil",
+      "packageName": "de.ble1st.vigil",
+      "repository": "ble1st-labs/vigil",
+      "signer": "ae8b8aa873bfa08a9b0f4f72a7b61b57c37e4a537779f3d164a629dc998e70d7",
+      "source": "release"
+    }
+  ]
+}

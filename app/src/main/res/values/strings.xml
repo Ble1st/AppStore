@@ -25,11 +25,22 @@
     <string name="detail_version_update">Version: %1$s → %2$s</string>
     <string name="detail_changelog">Änderungen</string>
 
+    <!-- Signatur-Policy der Installationsziele -->
+    <string name="signer_blocked_not_target">Kein Installationsziel</string>
+    <string name="signer_blocked_unknown">Signatur unbekannt</string>
+    <string name="signer_blocked_malformed">Ohne Signaturangabe</string>
+    <string name="signer_blocked_foreign">Fremde Signatur</string>
+    <string name="signer_detail_not_target">Dieses Paket gehört nicht zu den Installationszielen des Stores.</string>
+    <string name="signer_detail_unknown">Die eigene Signatur des App Stores ließ sich nicht ermitteln. Ohne sie ist nicht prüfbar, ob die App als Update zu dieser Installation passt – deshalb gesperrt.</string>
+    <string name="signer_detail_malformed">Der Katalogeintrag nennt keinen gültigen Signierer-Fingerabdruck.</string>
+    <string name="signer_detail_foreign">Die App ist mit einem anderen Schlüssel signiert als erwartet. Die Suite-Apps müssen wie der App Store signiert sein, Vigil wie sein eigenes Release-Zertifikat.</string>
+
     <!-- Meldungen -->
     <string name="install_success">%1$s wurde installiert</string>
     <string name="install_failed">Installation von %1$s fehlgeschlagen</string>
     <string name="install_verification_failed">%1$s abgelehnt: Prüfung der Datei fehlgeschlagen</string>
     <string name="install_confirm_unavailable">Bestätigungsdialog konnte nicht geöffnet werden</string>
+    <string name="install_blocked">%1$s ist gesperrt: Die Signatur passt nicht zu diesem Store</string>
     <string name="error_catalog">Katalog konnte nicht geladen werden: %1$s</string>
     <string name="error_catalog_no_key">Kein Katalog-Schlüssel eingebaut – Katalog deaktiviert</string>
     <string name="error_catalog_signature">Katalog abgelehnt: Signatur ungültig</string>
@@ -44,6 +55,8 @@
     <string name="settings_server_label">Server-Adresse</string>
     <string name="settings_server_placeholder">https://beispiel.de/appstore</string>
     <string name="settings_server_https_only">Nur https:// wird akzeptiert</string>
+    <string name="settings_autoupdate_label">Updates automatisch installieren</string>
+    <string name="settings_autoupdate_hint">Nach jedem Katalog-Abruf werden installierte Apps nacheinander aktualisiert – je Katalogstand einmal. Android zeigt dabei seinen eigenen Bestätigungsdialog, außer der Store ist Geräteverwalter.</string>
     <string name="lizenzen_title">Lizenzen</string>
     <string name="lizenzen_eigene">Lizenz</string>
     <string name="lizenzen_drittanbieter">Drittanbieter-Hinweise</string>

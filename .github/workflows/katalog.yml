@@ -1,0 +1,67 @@
+name: Katalog
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: katalog
+  cancel-in-progress: true
+
+jobs:
+  katalog:
+    name: Signierten Katalog aus den Installationszielen bauen
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Werkzeuge bereitstellen
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends aapt apksigner python3-pip
+          python3 -m pip install --quiet cryptography
+
+      - name: Pflichtangaben pruefen
+        env:
+          SUITE_TOKEN: ${{ secrets.SUITE_TOKEN }}
+          APPSTORE_SIGNER_SHA256: ${{ secrets.APPSTORE_SIGNER_SHA256 }}
+          APPSTORE_CATALOG_PRIVATE_KEY: ${{ secrets.APPSTORE_CATALOG_PRIVATE_KEY }}
+          APPSTORE_APK_URL: ${{ vars.APPSTORE_APK_URL }}
+        run: |
+          fehlt=""
+          [ -n "$SUITE_TOKEN" ] || fehlt="$fehlt SUITE_TOKEN"
+          [ -n "$APPSTORE_SIGNER_SHA256" ] || fehlt="$fehlt APPSTORE_SIGNER_SHA256"
+          [ -n "$APPSTORE_CATALOG_PRIVATE_KEY" ] || fehlt="$fehlt APPSTORE_CATALOG_PRIVATE_KEY"
+          [ -n "$APPSTORE_APK_URL" ] || fehlt="$fehlt APPSTORE_APK_URL"
+          if [ -n "$fehlt" ]; then
+            echo "Fehlt:$fehlt – siehe tools/README.md, Abschnitt 5." >&2
+            exit 1
+          fi
+
+      - name: Katalog bauen und signieren
+        env:
+          GH_TOKEN: ${{ secrets.SUITE_TOKEN }}
+          APPSTORE_SIGNER_SHA256: ${{ secrets.APPSTORE_SIGNER_SHA256 }}
+          APPSTORE_CATALOG_PRIVATE_KEY: ${{ secrets.APPSTORE_CATALOG_PRIVATE_KEY }}
+          APPSTORE_APK_URL: ${{ vars.APPSTORE_APK_URL }}
+        run: |
+          set -euo pipefail
+          umask 077
+          SCHLUESSEL="$RUNNER_TEMP/katalog-signierschluessel.pem"
+          printf '%s\n' "$APPSTORE_CATALOG_PRIVATE_KEY" > "$SCHLUESSEL"
+          trap 'rm -f "$SCHLUESSEL"' EXIT
+          ./tools/catalog_tool.py sync --catalog katalog/catalog.json \
+            --apk-url "$APPSTORE_APK_URL" --private "$SCHLUESSEL"
+
+      - name: Ergebnis sichern
+        uses: actions/upload-artifact@v4
+        with:
+          name: katalog
+          path: katalog/
+          if-no-files-found: error
+          retention-days: 14

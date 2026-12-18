@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Tests für catalog_tool.py: Zieldatei, Signatur-Policy und der Katalog-Bau ohne Netz.
+
+Aufruf: python3 -m unittest discover -s tools -p 'test_*.py'   (aus dem Repo-Wurzelverzeichnis)
+"""
+import contextlib
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import catalog_tool  # noqa: E402  (Pfad muss vor dem Import stehen)
+
+TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_DIR = os.path.dirname(TOOLS_DIR)
+KOTLIN_TARGETS = os.path.join(REPO_DIR, "app/src/main/java/de/ble1st/appstore/data/InstallTargets.kt")
+MANIFEST = os.path.join(REPO_DIR, "app/src/main/AndroidManifest.xml")
+
+APPSTORE_SIGNER = "ab" * 32
+KOTLIN_TARGET = re.compile(
+    r'InstallTarget\("([^"]+)", "([^"]+)", "([^"]+)", "([^"]+)", SignerSource\.(APPSTORE|PINNED)'
+)
+
+
+@contextlib.contextmanager
+def still():
+    """Schluckt die Fortschrittsausgaben der Werkzeugbefehle."""
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        yield
+
+
+def run_cli(*argv):
+    """Ruft die Kommandozeile wie ein Aufrufer auf (ohne Prozessstart)."""
+    with mock.patch.object(sys, "argv", ["catalog_tool.py", *argv]), still():
+        catalog_tool.main()
+
+
+def kotlin_targets():
+    with open(KOTLIN_TARGETS, encoding="utf-8") as f:
+        text = f.read()
+    found = [dict(zip(["id", "displayName", "packageName", "repository", "signer"], match.groups()))
+             for match in KOTLIN_TARGET.finditer(text)]
+    pin = re.search(r'const val VIGIL_SIGNER_SHA256 = "([0-9a-f]{64})"', text)
+    return found, (pin.group(1) if pin else None)
+
+
+class ZielDateiTest(unittest.TestCase):
+    def test_zieldatei_ist_lesbar_und_vollstaendig(self):
+        targets = catalog_tool.load_targets()
+        self.assertEqual(8, len(targets))
+        self.assertEqual(["vigil"], [t["id"] for t in targets if t["signer"] != "appstore"])
+        for target in targets:
+            self.assertIn(target["source"], ("release", "artifact"))
+            self.assertIn("/", target["repository"])
+
+    def test_zieldatei_stimmt_mit_der_app_ueberein(self):
+        targets, vigil_pin = kotlin_targets()
+        self.assertEqual(8, len(targets), "InstallTargets.kt nicht lesbar?")
+        self.assertIsNotNone(vigil_pin, "VIGIL_SIGNER_SHA256 fehlt in InstallTargets.kt")
+        by_package = {t["packageName"]: t for t in catalog_tool.load_targets()}
+        self.assertEqual({t["packageName"] for t in targets}, set(by_package))
+        for target in targets:
+            catalog_target = by_package[target["packageName"]]
+            self.assertEqual(target["id"], catalog_target["id"])
+            self.assertEqual(target["displayName"], catalog_target["displayName"])
+            self.assertEqual(target["repository"], catalog_target["repository"])
+        vigil = by_package["de.ble1st.vigil"]
+        self.assertEqual(vigil_pin, vigil["signer"], "Vigil-Pin in JSON und Kotlin weichen ab")
+        suits = [t for t in by_package.values() if t["signer"] == "appstore"]
+        self.assertEqual(7, len(suits), "Alle Ziele außer Vigil teilen den Store-Schlüssel")
+
+    def test_alle_ziele_sind_im_manifest_sichtbar(self):
+        with open(MANIFEST, encoding="utf-8") as f:
+            manifest = f.read()
+        for target in catalog_tool.load_targets():
+            self.assertIn(f'android:name="{target["packageName"]}"', manifest,
+                          f'{target["packageName"]} fehlt in <queries>')
+
+    def test_kaputte_zieldatei_wird_abgelehnt(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+            json.dump({"formatVersion": 1, "targets": [{"id": "x"}]}, f)
+            path = f.name
+        try:
+            with self.assertRaises(SystemExit):
+                catalog_tool.load_targets(path)
+        finally:
+            os.unlink(path)
+
+
+class FingerabdruckTest(unittest.TestCase):
+    def test_schreibweise_und_doppelpunkte(self):
+        self.assertEqual(APPSTORE_SIGNER, catalog_tool.normalize_hex(APPSTORE_SIGNER.upper()))
+        mit_doppelpunkten = ":".join(APPSTORE_SIGNER[i:i + 2] for i in range(0, 64, 2))
+        self.assertEqual(APPSTORE_SIGNER, catalog_tool.normalize_hex(mit_doppelpunkten))
+
+    def test_ungueltige_werte(self):
+        for value in ["", "abc", None, "z" * 64, "a" * 63]:
+            self.assertIsNone(catalog_tool.normalize_hex(value))
+
+    def test_suite_ohne_store_fingerabdruck_wird_abgelehnt(self):
+        target = catalog_tool.load_targets()[0]
+        with self.assertRaises(SystemExit):
+            catalog_tool.expected_signer(target, "")
+
+
+class EintragTest(unittest.TestCase):
+    def setUp(self):
+        self.apk = os.path.join(tempfile.mkdtemp(), "app.apk")
+        with open(self.apk, "wb") as f:
+            f.write(b"kein echtes APK, nur Bytes")
+        self.suite = next(t for t in catalog_tool.load_targets() if t["id"] == "galerie")
+        self.vigil = next(t for t in catalog_tool.load_targets() if t["id"] == "vigil")
+
+    def metadata(self, target, signer):
+        return {"packageName": target["packageName"], "versionCode": 12, "versionName": "1.2",
+                "signerSha256": signer}
+
+    def test_suite_app_mit_store_signatur(self):
+        entry, file_name = catalog_tool.build_entry(
+            self.suite, self.apk, "https://beispiel.de/appstore/apk", APPSTORE_SIGNER,
+            metadata=self.metadata(self.suite, APPSTORE_SIGNER), changelog="## 1.2\n- neu")
+        self.assertEqual("galerie-12.apk", file_name)
+        self.assertEqual("https://beispiel.de/appstore/apk/galerie-12.apk", entry["downloadUrl"])
+        self.assertEqual(os.path.getsize(self.apk), entry["sizeBytes"])
+        self.assertEqual(APPSTORE_SIGNER, entry["signerSha256"])
+        self.assertEqual("## 1.2\n- neu", entry["changelog"])
+
+    def test_vigil_mit_eigener_signatur_ist_erlaubt(self):
+        entry, _ = catalog_tool.build_entry(
+            self.vigil, self.apk, "https://beispiel.de/appstore/apk/", APPSTORE_SIGNER,
+            metadata=self.metadata(self.vigil, self.vigil["signer"]))
+        self.assertEqual(self.vigil["signer"], entry["signerSha256"])
+
+    def test_vigil_mit_store_signatur_wird_abgelehnt(self):
+        with self.assertRaises(SystemExit):
+            catalog_tool.build_entry(
+                self.vigil, self.apk, "https://beispiel.de/apk", APPSTORE_SIGNER,
+                metadata=self.metadata(self.vigil, APPSTORE_SIGNER))
+
+    def test_suite_app_mit_fremder_signatur_wird_abgelehnt(self):
+        with self.assertRaises(SystemExit):
+            catalog_tool.build_entry(
+                self.suite, self.apk, "https://beispiel.de/apk", APPSTORE_SIGNER,
+                metadata=self.metadata(self.suite, "cd" * 32))
+
+    def test_falsches_paket_wird_abgelehnt(self):
+        with self.assertRaises(SystemExit):
+            catalog_tool.build_entry(
+                self.suite, self.apk, "https://beispiel.de/apk", APPSTORE_SIGNER,
+                metadata={"packageName": "de.fremd.app", "versionCode": 1, "versionName": "1",
+                          "signerSha256": APPSTORE_SIGNER})
+
+    def test_changelog_wird_begrenzt(self):
+        entry, _ = catalog_tool.build_entry(
+            self.suite, self.apk, "https://beispiel.de/apk", APPSTORE_SIGNER,
+            metadata=self.metadata(self.suite, APPSTORE_SIGNER), changelog="x" * 30000)
+        self.assertEqual(20000, len(entry["changelog"]))
+
+
+class ApkWahlTest(unittest.TestCase):
+    def test_keine_apk(self):
+        self.assertIsNone(catalog_tool.pick_apk(tempfile.mkdtemp()))
+
+    def test_genau_eine_apk(self):
+        directory = tempfile.mkdtemp()
+        path = os.path.join(directory, "galerie.apk")
+        open(path, "wb").close()
+        self.assertEqual(path, catalog_tool.pick_apk(directory))
+
+    def test_mehrere_apks_werden_abgelehnt(self):
+        directory = tempfile.mkdtemp()
+        for name in ("a.apk", "b.apk"):
+            open(os.path.join(directory, name), "wb").close()
+        with self.assertRaises(SystemExit):
+            catalog_tool.pick_apk(directory)
+
+
+class SyncTest(unittest.TestCase):
+    """Kompletter Katalog-Bau mit gestubbten Repos und signiertem Ergebnis."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.work = os.path.join(self.dir, "work")
+        self.catalog = os.path.join(self.dir, "katalog", "catalog.json")
+        self.key = os.path.join(self.dir, "catalog.pem")
+        os.makedirs(self.work)
+        os.makedirs(os.path.dirname(self.catalog))
+        run_cli("keygen", "--out-private", self.key)
+
+        self.targets = {t["id"]: t for t in catalog_tool.load_targets()}
+        self.apks = {}
+        for target_id in ("galerie", "vigil"):
+            path = os.path.join(self.dir, f"{target_id}.apk")
+            with open(path, "wb") as f:
+                f.write(f"APK-Bytes für {target_id}".encode())
+            self.apks[target_id] = path
+
+    def stub_metadata(self, apk_path):
+        target = self.targets[os.path.basename(apk_path).split(".")[0]]
+        signer = APPSTORE_SIGNER if target["signer"] == "appstore" else target["signer"]
+        return {"packageName": target["packageName"], "versionCode": 42, "versionName": "4.2",
+                "signerSha256": signer}
+
+    def sync(self, *extra):
+        run_cli("sync", "--catalog", self.catalog,
+                "--apk-url", "https://beispiel.de/appstore/apk",
+                "--appstore-signer", APPSTORE_SIGNER, "--workdir", self.work, *extra)
+
+    def test_sync_schreibt_signiert_und_prueft(self):
+        def fake_artifact(target, dest):
+            return self.apks[target["id"]], ""
+
+        def fake_release(target, dest):
+            return self.apks[target["id"]], "## 1.0\n- erstes Release"
+
+        with mock.patch.object(catalog_tool, "apk_metadata", self.stub_metadata), \
+                mock.patch.object(catalog_tool, "fetch_artifact_apk", fake_artifact), \
+                mock.patch.object(catalog_tool, "fetch_release_apk", fake_release):
+            self.sync("--private", self.key, "--only", "galerie,vigil")
+
+        with open(self.catalog, encoding="utf-8") as f:
+            catalog = json.load(f)
+        catalog_tool.validate(catalog)
+        self.assertEqual(2, len(catalog["apps"]))
+        self.assertGreater(catalog["timestamp"], 0)
+        by_id = {app["id"]: app for app in catalog["apps"]}
+        self.assertEqual("https://beispiel.de/appstore/apk/galerie-42.apk",
+                         by_id["galerie"]["downloadUrl"])
+        self.assertEqual(APPSTORE_SIGNER, by_id["galerie"]["signerSha256"])
+        self.assertEqual(self.targets["vigil"]["signer"], by_id["vigil"]["signerSha256"])
+        self.assertEqual("## 1.0\n- erstes Release", by_id["vigil"]["changelog"])
+        for name in ("galerie-42.apk", "vigil-42.apk"):
+            self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(self.catalog), "apk", name)))
+
+        with open(self.catalog + ".sig", encoding="utf-8") as f:
+            signature = f.read().strip()
+        self.assertEqual(64, len(catalog_tool.base64.b64decode(signature)))
+        public = catalog_tool.public_b64(catalog_tool.load_private(self.key))
+        run_cli("verify", "--pubkey", public, self.catalog)
+
+    def test_sync_lehnt_http_ab(self):
+        with mock.patch.object(catalog_tool, "apk_metadata", self.stub_metadata):
+            with self.assertRaises(SystemExit):
+                run_cli("sync", "--catalog", self.catalog, "--apk-url", "http://beispiel.de/apk",
+                        "--appstore-signer", APPSTORE_SIGNER, "--workdir", self.work,
+                        "--only", "galerie")
+
+    def test_sync_meldet_unbekanntes_ziel(self):
+        with self.assertRaises(SystemExit):
+            self.sync("--only", "gibtsnicht")
+
+    def test_sync_ohne_fingerabdruck_der_suite(self):
+        def fake_artifact(target, dest):
+            return self.apks[target["id"]], ""
+
+        with mock.patch.object(catalog_tool, "apk_metadata", self.stub_metadata), \
+                mock.patch.object(catalog_tool, "fetch_artifact_apk", fake_artifact):
+            with self.assertRaises(SystemExit):
+                run_cli("sync", "--catalog", self.catalog,
+                        "--apk-url", "https://beispiel.de/appstore/apk",
+                        "--workdir", self.work, "--only", "galerie")
+
+
+class SignaturTest(unittest.TestCase):
+    def test_signieren_und_pruefen(self):
+        directory = tempfile.mkdtemp()
+        key = os.path.join(directory, "k.pem")
+        catalog = os.path.join(directory, "catalog.json")
+        run_cli("keygen", "--out-private", key)
+        with open(catalog, "w", encoding="utf-8") as f:
+            json.dump({"formatVersion": 1, "timestamp": 1, "apps": []}, f)
+        run_cli("sign", "--private", key, catalog)
+        public = catalog_tool.public_b64(catalog_tool.load_private(key))
+        run_cli("verify", "--pubkey", public, catalog)
+
+        with open(catalog, "a", encoding="utf-8") as f:
+            f.write(" ")
+        with self.assertRaises(SystemExit):
+            run_cli("verify", "--pubkey", public, catalog)
+
+
+if __name__ == "__main__":
+    unittest.main()

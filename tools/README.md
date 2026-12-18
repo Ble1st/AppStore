@@ -4,6 +4,24 @@ Der App Store zeigt nur einen Katalog an, dessen **Ed25519-Signatur** zum fest e
 öffentlichen Schlüssel passt und dessen `timestamp` nicht älter ist als der zuletzt angenommene
 (Replay-Schutz). Format und Prüfregeln: `app/src/main/java/de/ble1st/appstore/data/CatalogVerification.kt`.
 
+Installiert wird ausschließlich, was in `tools/installziele.json` steht: die sieben Suite-Apps und
+Vigil. Für jede dieser Apps gilt eine Signatur-Policy (`InstallTargetPolicy` in
+`app/.../data/InstallTargets.kt`):
+
+| Signaturen | gilt für | Prüfung |
+| --- | --- | --- |
+| wie der App Store selbst | Betrachter, Dateimanager, Galerie, Kalender, Nachrichten, Netzwerkzeug, Telefon | Fingerabdruck des **eigenen** Store-Zertifikats, zur Laufzeit gelesen (`AppSigner`) |
+| festgenagelt auf Vigils Release-Zertifikat | Vigil | `InstallTargets.VIGIL_SIGNER_SHA256` = `tools/release-fingerprint.txt` im Vigil-Repo |
+
+Alles andere wird abgelehnt, auch ein Eintrag mit gültiger Katalog-Signatur aber fremdem Signierer.
+Suite-Apps müssen deshalb mit dem Store-Schlüssel signiert sein; `tools/suite-release-secrets.sh`
+legt dafür denselben Keystore in alle Suite-Repos und schreibt den Fingerabdruck als Secret
+`APPSTORE_SIGNER_SHA256` dazu. Damit vergleicht der Release-Workflow jeder App ihre fertige Signatur
+mit dem Store-Schlüssel (Abweichung bricht den Release ab), und der Katalog-Bau nutzt denselben
+Wert für `--appstore-signer`. Die App prüft es beim Installieren ein drittes Mal. Vigil ist die
+einzige Ausnahme und bleibt auf seinem eigenen Schlüssel. Ändert sich ein Pin, ist das ein
+Store-Update – keine Serverentscheidung.
+
 Voraussetzung: `pip install cryptography` (Python 3).
 
 ## 1. Schlüsselpaar einmalig erzeugen
@@ -73,3 +91,48 @@ Beide Dateien unter der in der App eingetragenen Server-Adresse per HTTPS ablege
 https://server.example/appstore/catalog.json
 https://server.example/appstore/catalog.json.sig
 ```
+
+## 5. Katalog aus den Installationszielen bauen
+
+Statt jede APK einzeln zu signieren (Schritte 3 und 4), holt `sync` die neuesten APKs direkt aus den
+Repos, prüft Paketname, Version und **Signierer gegen die Policy** und schreibt Katalog plus APKs:
+
+```sh
+export APPSTORE_SIGNER_SHA256=<SHA-256 des Store-Release-Zertifikats, 64 Hex>
+./tools/catalog_tool.py sync --catalog katalog/catalog.json \
+    --apk-url https://server.example/appstore/apk \
+    --private ~/geheim/appstore-catalog.pem
+```
+
+Voraussetzungen: `gh` (angemeldet, lesend auf den Ziel-Repos), `aapt`/`aapt2` und `apksigner` aus
+den Android build-tools im `PATH`.
+
+- Quelle je Ziel ist `source` in `tools/installziele.json`: `release` lädt die neueste
+  **veröffentlichte** Release-APK (Entwürfe sind nicht abrufbar) samt Release-Text als Changelog,
+  `artifact` das `apk-release`-Artefakt des jüngsten erfolgreichen `release.yml`.
+- Ein Ziel ohne Release und ohne erfolgreiches Artefakt bricht den Lauf ab – lieber kein Katalog
+  als ein Katalog mit Lücken.
+- Weicht der Signierer einer APK vom erwarteten ab, endet der Lauf mit Fehler. Genau das hält die
+  Suite auf einem Schlüssel.
+- Ergebnis: `katalog/catalog.json`, `katalog/catalog.json.sig` (mit `--private`) und
+  `katalog/apk/<id>-<versionCode>.apk`. Diese drei Dinge gehören unter die in der App eingetragene
+  Server-Adresse: Katalog und Signatur direkt darunter, die APKs in `apk/`.
+- `--only galerie,vigil` baut nur einzelne Ziele (zum Ausprobieren).
+
+Automatisierung: `.github/workflows/katalog.yml` baut den Katalog täglich und gibt ihn als Artefakt
+aus. Benötigt die Secrets `SUITE_TOKEN` (lesend auf den Ziel-Repos), `APPSTORE_SIGNER_SHA256` und
+`APPSTORE_CATALOG_PRIVATE_KEY` (PEM-Inhalt des Katalog-Schlüssels) sowie die Variable
+`APPSTORE_APK_URL`. Das Veröffentlichen auf dem Server bleibt ein bewusster Schritt von Hand.
+
+Tests des Werkzeugs: `python3 -m unittest discover -s tools -p 'test_*.py'`. Sie prüfen unter
+anderem, dass `tools/installziele.json`, `InstallTargets.kt` und das `<queries>`-Manifest dieselben
+Ziele und denselben Vigil-Pin nennen.
+
+## 6. Auto-Update in der App
+
+Nach jedem erfolgreichen Katalog-Abruf vergleicht der Store die installierten Versionen der
+Installationsziele mit dem Katalog und installiert neuere Versionen nacheinander – je Katalogstand
+einmal, abschaltbar unter Einstellungen („Updates automatisch installieren“). Android zeigt dabei
+seinen eigenen Bestätigungsdialog, außer der Store ist Geräteverwalter; still installieren darf nur
+ein privilegierter Installer. Nur Einträge, die die Signatur-Policy bestehen, werden automatisch
+aktualisiert; gesperrte Einträge bleiben mit Begründung sichtbar.
