@@ -44,6 +44,7 @@ ID = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 REQUIRED = ["id", "displayName", "packageName", "versionName", "versionCode", "sizeBytes",
             "sha256", "signerSha256", "downloadUrl"]
 REPOSITORY = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+TARGET_FIELDS = ["id", "displayName", "packageName", "repository", "signer", "source"]
 TARGETS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "installziele.json")
 DEFAULT_WORKFLOW = "release.yml"
 DEFAULT_ARTIFACT = "apk-release"
@@ -231,9 +232,7 @@ def normalize_hex(value):
     return cleaned if HEX64.match(cleaned) else None
 
 
-def load_targets(path=None):
-    """Liest und prüft tools/installziele.json (dieselben Ziele wie InstallTargets.kt)."""
-    path = path or TARGETS_FILE
+def _read_targets_file(path):
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -246,28 +245,38 @@ def load_targets(path=None):
     targets = data.get("targets")
     if not isinstance(targets, list) or not targets:
         die('Zieldatei: "targets" fehlt oder ist leer')
+    return targets
+
+
+def _check_target(target, where, ids, packages):
+    """Ein Ziel gegen Format und Signatur-Policy prüfen (Vigil-Pin oder "appstore")."""
+    if not isinstance(target, dict):
+        die(f"{where} ist kein Objekt")
+    for key in TARGET_FIELDS:
+        if not isinstance(target.get(key), str) or not target[key].strip():
+            die(f'{where}: Pflichtfeld "{key}" fehlt')
+    if not ID.match(target["id"]):
+        die(f'{where}: ungültige id "{target["id"]}"')
+    if not PACKAGE.match(target["packageName"]):
+        die(f'{where}: ungültiger packageName "{target["packageName"]}"')
+    if not REPOSITORY.match(target["repository"]):
+        die(f'{where}: repository muss "owner/name" sein')
+    if target["signer"] != "appstore" and not normalize_hex(target["signer"]):
+        die(f'{where}: signer ist weder "appstore" noch ein SHA-256-Fingerabdruck')
+    if target["source"] not in ("release", "artifact"):
+        die(f'{where}: source muss "release" oder "artifact" sein')
+    if target["id"] in ids or target["packageName"] in packages:
+        die(f"{where}: doppelte id oder packageName")
+    ids.add(target["id"])
+    packages.add(target["packageName"])
+
+
+def load_targets(path=None):
+    """Liest und prüft tools/installziele.json (dieselben Ziele wie InstallTargets.kt)."""
+    targets = _read_targets_file(path or TARGETS_FILE)
     ids, packages = set(), set()
-    for i, target in enumerate(targets):
-        where = f"Ziel {i}"
-        if not isinstance(target, dict):
-            die(f"{where} ist kein Objekt")
-        for key in ["id", "displayName", "packageName", "repository", "signer", "source"]:
-            if not isinstance(target.get(key), str) or not target[key].strip():
-                die(f'{where}: Pflichtfeld "{key}" fehlt')
-        if not ID.match(target["id"]):
-            die(f'{where}: ungültige id "{target["id"]}"')
-        if not PACKAGE.match(target["packageName"]):
-            die(f'{where}: ungültiger packageName "{target["packageName"]}"')
-        if not REPOSITORY.match(target["repository"]):
-            die(f'{where}: repository muss "owner/name" sein')
-        if target["signer"] != "appstore" and not normalize_hex(target["signer"]):
-            die(f'{where}: signer ist weder "appstore" noch ein SHA-256-Fingerabdruck')
-        if target["source"] not in ("release", "artifact"):
-            die(f'{where}: source muss "release" oder "artifact" sein')
-        if target["id"] in ids or target["packageName"] in packages:
-            die(f"{where}: doppelte id oder packageName")
-        ids.add(target["id"])
-        packages.add(target["packageName"])
+    for index, target in enumerate(targets):
+        _check_target(target, f"Ziel {index}", ids, packages)
     return targets
 
 
@@ -289,7 +298,7 @@ def gh(*args):
         die("gh fehlt im PATH (GitHub CLI, angemeldet via `gh auth login`)")
     # Absoluter Pfad aus shutil.which, Argumentliste, kein shell=True.
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-    result = subprocess.run([exe, *args], capture_output=True, text=True)
+    result = subprocess.run([exe, *args], capture_output=True, text=True)  # nosec B603
     if result.returncode != 0:
         die(f"gh {' '.join(args)} fehlgeschlagen: {result.stderr.strip() or result.stdout.strip()}")
     return result.stdout
@@ -302,12 +311,12 @@ def apk_metadata(apk_path):
     if not aapt or not apksigner:
         die("aapt2 und apksigner müssen im PATH liegen (Android SDK build-tools)")
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-    badging = subprocess.run([aapt, "dump", "badging", apk_path], capture_output=True, text=True).stdout
+    badging = subprocess.run([aapt, "dump", "badging", apk_path], capture_output=True, text=True).stdout  # nosec B603
     match = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']*)'", badging)
     if not match:
         die(f"{apk_path}: Paketdaten nicht lesbar")
     # nosemgrep: python.lang.security.audit.dangerous-subprocess-use-audit.dangerous-subprocess-use-audit
-    certs = subprocess.run([apksigner, "verify", "--print-certs", apk_path], capture_output=True, text=True).stdout
+    certs = subprocess.run([apksigner, "verify", "--print-certs", apk_path], capture_output=True, text=True).stdout  # nosec B603
     signer = re.search(r"certificate SHA-256 digest: ([0-9a-fA-F]{64})", certs)
     if not signer:
         die(f"{apk_path}: Signaturzertifikat nicht lesbar (unsigniert?)")
