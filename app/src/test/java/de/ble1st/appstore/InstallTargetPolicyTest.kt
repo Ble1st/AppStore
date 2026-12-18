@@ -16,6 +16,9 @@ private const val KALENDER = "de.ble1st.kalender"
 private const val TELEFON = "de.ble1st.telefon"
 private const val VIGIL = "de.ble1st.vigil"
 
+private fun verdict(packageName: String, signer: String, appStore: String? = APPSTORE_SIGNER) =
+    InstallTargetPolicy.rejectionFor(entry(packageName, signer), appStore)
+
 private fun entry(packageName: String, signerSha256: String) = CatalogEntry(
     id = packageName.substringAfterLast('.'),
     displayName = "Test",
@@ -38,9 +41,6 @@ private val OTHER_SIGNER = "cd".repeat(32)
  * Vigil wie sein festgenageltes Release-Zertifikat – und niemand sonst darf mitspielen.
  */
 class InstallTargetPolicyTest {
-    private fun verdict(packageName: String, signer: String, appStore: String? = APPSTORE_SIGNER) =
-        InstallTargetPolicy.rejectionFor(entry(packageName, signer), appStore)
-
     @Test
     fun `Suite-App mit Signatur des Stores ist erlaubt`() {
         assertNull(verdict(GALERIE, APPSTORE_SIGNER))
