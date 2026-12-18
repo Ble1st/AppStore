@@ -120,9 +120,13 @@ den Android build-tools im `PATH`.
 - `--only galerie,vigil` baut nur einzelne Ziele (zum Ausprobieren).
 
 Automatisierung: `.github/workflows/katalog.yml` baut den Katalog täglich und gibt ihn als Artefakt
-aus. Benötigt die Secrets `SUITE_TOKEN` (lesend auf den Ziel-Repos), `APPSTORE_SIGNER_SHA256` und
-`APPSTORE_CATALOG_PRIVATE_KEY` (PEM-Inhalt des Katalog-Schlüssels) sowie die Variable
-`APPSTORE_APK_URL`. Das Veröffentlichen auf dem Server bleibt ein bewusster Schritt von Hand.
+aus. Benötigt die Secrets `SUITE_TOKEN` (lesend auf den Ziel-Repos), `APPSTORE_SIGNER_SHA256`,
+`APPSTORE_CATALOG_PRIVATE_KEY` (PEM-Inhalt des Katalog-Schlüssels) und `APPSTORE_CATALOG_PUBKEY`
+(der bereits vorhandene öffentliche Schlüssel des Release-Builds) sowie die Variable
+`APPSTORE_APK_URL`. Nach dem Signieren prüft der Workflow den Katalog mit
+`catalog_tool.py verify` gegen `APPSTORE_CATALOG_PUBKEY` – also gegen genau den Schlüssel, der in
+der App steckt; stimmt er nicht, verwirft jedes Gerät den Katalog. Das Veröffentlichen auf dem
+Server bleibt ein bewusster Schritt von Hand.
 
 Tests des Werkzeugs: `python3 -m unittest discover -s tools -p 'test_*.py'`. Sie prüfen unter
 anderem, dass `tools/installziele.json`, `InstallTargets.kt` und das `<queries>`-Manifest dieselben

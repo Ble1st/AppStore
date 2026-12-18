@@ -31,12 +31,14 @@ jobs:
           SUITE_TOKEN: ${{ secrets.SUITE_TOKEN }}
           APPSTORE_SIGNER_SHA256: ${{ secrets.APPSTORE_SIGNER_SHA256 }}
           APPSTORE_CATALOG_PRIVATE_KEY: ${{ secrets.APPSTORE_CATALOG_PRIVATE_KEY }}
+          APPSTORE_CATALOG_PUBKEY: ${{ secrets.APPSTORE_CATALOG_PUBKEY }}
           APPSTORE_APK_URL: ${{ vars.APPSTORE_APK_URL }}
         run: |
           fehlt=""
           [ -n "$SUITE_TOKEN" ] || fehlt="$fehlt SUITE_TOKEN"
           [ -n "$APPSTORE_SIGNER_SHA256" ] || fehlt="$fehlt APPSTORE_SIGNER_SHA256"
           [ -n "$APPSTORE_CATALOG_PRIVATE_KEY" ] || fehlt="$fehlt APPSTORE_CATALOG_PRIVATE_KEY"
+          [ -n "$APPSTORE_CATALOG_PUBKEY" ] || fehlt="$fehlt APPSTORE_CATALOG_PUBKEY"
           [ -n "$APPSTORE_APK_URL" ] || fehlt="$fehlt APPSTORE_APK_URL"
           if [ -n "$fehlt" ]; then
             echo "Fehlt:$fehlt – siehe tools/README.md, Abschnitt 5." >&2
@@ -57,6 +59,15 @@ jobs:
           trap 'rm -f "$SCHLUESSEL"' EXIT
           ./tools/catalog_tool.py sync --catalog katalog/catalog.json \
             --apk-url "$APPSTORE_APK_URL" --private "$SCHLUESSEL"
+
+      # Gegen genau den Schluessel pruefen, der in der App steckt: Stimmt die Signatur hier nicht,
+      # wuerde jedes Geraet den Katalog verwerfen.
+      - name: Katalog gegen den eingebauten Schluessel pruefen
+        env:
+          APPSTORE_CATALOG_PUBKEY: ${{ secrets.APPSTORE_CATALOG_PUBKEY }}
+        run: |
+          set -euo pipefail
+          ./tools/catalog_tool.py verify --pubkey "$APPSTORE_CATALOG_PUBKEY" katalog/catalog.json
 
       - name: Ergebnis sichern
         uses: actions/upload-artifact@v4
