@@ -8,7 +8,7 @@ Namensbehandlung und Fehlerfälle ohne Netz und ohne echtes Release geprüft sin
 Aufruf: python3 -m unittest discover -s tools -p 'test_*.py'   (aus dem Repo-Wurzelverzeichnis)
 """
 import os
-import subprocess
+import subprocess  # nosec B404 - der Workflow-Schritt wird bewusst als Shell ausgefuehrt
 import tempfile
 import unittest
 
@@ -77,7 +77,7 @@ class ReleaseCleanupTest(unittest.TestCase):
             gh = os.path.join(bin_dir, "gh")
             with open(gh, "w", encoding="utf-8") as f:
                 f.write(GH_STUB)
-            os.chmod(gh, 0o755)
+            os.chmod(gh, 0o700)
 
             umgebung = dict(os.environ)
             umgebung.update({
@@ -89,10 +89,11 @@ class ReleaseCleanupTest(unittest.TestCase):
                 "TAG": "",
                 "GITHUB_SHA": "abc123",
                 "GITHUB_REPOSITORY": "ble1st-labs/AppStore",
-                "GH_TOKEN": "dummy",
+                "GH_TOKEN": "stub-token",
             })
-            ergebnis = subprocess.run(
-                ["bash", "-c", publish_script()],
+            skript = publish_script()
+            ergebnis = subprocess.run(  # nosec B603 - festes Skript aus der eigenen Workflow-Datei
+                ["bash", "-c", skript],
                 cwd=work, env=umgebung, capture_output=True, text=True,
             )
             with open(log, encoding="utf-8") as f:
