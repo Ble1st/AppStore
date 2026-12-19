@@ -77,7 +77,7 @@ class ReleaseCleanupTest(unittest.TestCase):
             gh = os.path.join(bin_dir, "gh")
             with open(gh, "w", encoding="utf-8") as f:
                 f.write(GH_STUB)
-            os.chmod(gh, 0o700)
+            os.chmod(gh, 0o500)
 
             umgebung = dict(os.environ)
             umgebung.update({
@@ -89,11 +89,10 @@ class ReleaseCleanupTest(unittest.TestCase):
                 "TAG": "",
                 "GITHUB_SHA": "abc123",
                 "GITHUB_REPOSITORY": "ble1st-labs/AppStore",
-                "GH_TOKEN": "stub-token",
             })
             skript = publish_script()
-            ergebnis = subprocess.run(  # nosec B603 - festes Skript aus der eigenen Workflow-Datei
-                ["bash", "-c", skript],
+            ergebnis = subprocess.run(
+                ["bash", "-c", skript],  # nosec B603 - festes Skript aus der eigenen Workflow-Datei
                 cwd=work, env=umgebung, capture_output=True, text=True,
             )
             with open(log, encoding="utf-8") as f:
