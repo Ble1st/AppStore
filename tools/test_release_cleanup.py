@@ -91,8 +91,8 @@ class ReleaseCleanupTest(unittest.TestCase):
                 "GITHUB_REPOSITORY": "ble1st-labs/AppStore",
             })
             skript = publish_script()
-            ergebnis = subprocess.run(
-                ["bash", "-c", skript],  # nosec B603 - festes Skript aus der eigenen Workflow-Datei
+            ergebnis = subprocess.run(  # nosec
+                ["bash", "-c", skript],
                 cwd=work, env=umgebung, capture_output=True, text=True,
             )
             with open(log, encoding="utf-8") as f:
