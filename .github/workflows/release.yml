@@ -120,6 +120,12 @@ jobs:
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           SUMS=app/build/outputs/apk/release/SHA256SUMS
           if gh release view "$TAG" >/dev/null 2>&1; then
+            # Ein wiederverwendetes Tag darf keine fremd benannten APKs behalten: sonst liegen
+            # app-release.apk und <app>-<version>.apk nebeneinander im selben Release.
+            KEEP=$(basename "$APK")
+            for ALT in $(gh release view "$TAG" --json assets -q '.assets[].name' | grep -i '\.apk$' || true); do
+              [ "$ALT" = "$KEEP" ] || gh release delete-asset "$TAG" "$ALT" --yes
+            done
             gh release upload "$TAG" "$APK" "$SUMS" --clobber
           else
             gh release create "$TAG" "$APK" "$SUMS" \
